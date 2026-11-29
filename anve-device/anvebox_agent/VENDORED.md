@@ -1,6 +1,6 @@
 # Copied from the ANVE Box repo, unchanged
 
-These files are exact copies from `github.com/ANVEAI/anve-box` at commit `0b56043` (27 Nov 2026; before that `f2c3c4e`, first copied at `d0de5c0`)
+These files are exact copies from `github.com/ANVEAI/anve-box` at commit `a428313` (29 Nov 2026, for protocol 2; before that `0b56043`, `f2c3c4e`, first copied at `d0de5c0`)
 (`device/anvebox_agent/`): `__init__.py`, `identity.py`, `redact.py`, `model.py`,
 `lights.py`, `cloud/__init__.py`, `cloud/base.py`, `cloud/claim.py`, `cloud/link.py`, `cloud/voice.py` (box voice, part C), `cloud/meeting.py` (meetings, part D).
 `tools/anvebox_factory.py` is `tools/factory/factory.py` and `tools/talk.py` is

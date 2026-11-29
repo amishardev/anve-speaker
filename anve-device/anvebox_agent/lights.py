@@ -53,6 +53,11 @@ PATTERNS: dict[str, Pattern] = {
             ),
         ),
         Pattern("rapid_flash", "Rapid flash", ((1.0, 60), (0.0, 60))),
+        # Protocol 2 (docs/box-protocol-2-plan.md): asked for by the cloud's commands.
+        Pattern("notice", "Notice pulse", ((0.2, 400), (1.0, 400), (0.2, 400), (1.0, 400), (0.2, 1400)), smooth=True),
+        Pattern("recording", "Recording", ((1.0, 1800), (0.55, 1800)), smooth=True),
+        Pattern("listening", "Listening", ((1.0, 1000),)),
+        Pattern("speaking", "Speaking", ((0.45, 260), (1.0, 260)), smooth=True),
         # Asked for from the cloud ("Find my box"); not a mode of its own.
         Pattern(
             "identify",

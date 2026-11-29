@@ -25,6 +25,9 @@ from ..identity import Identity
 log = logging.getLogger("anvebox.link")
 
 PROTOCOL = 1
+# Protocol 2 (docs/box-protocol-2-plan.md): said when the box's own program takes
+# generic commands (Agent.handlers); a cloud of protocol 1 alone refuses it.
+PROTOCOL_GENERIC = 2
 MAX_MESSAGE = 16 * 1024
 UNKNOWN_BOX = 4401
 
@@ -264,9 +267,10 @@ class WebSocketLink:
         status = self._agent.status() if self._agent else {}
         self._redo_hello = False  # this hello carries the latest news
         claim_fields = self._claim.hello_fields() if self._claim else {}
+        generic = bool(getattr(self._agent, "handlers", None))
         hello = {
             "type": "hello",
-            "protocol": PROTOCOL,
+            "protocol": PROTOCOL_GENERIC if generic else PROTOCOL,
             "device_id": self.identity.device_id,
             "signature": self.identity.sign_challenge(nonce),
             # Lets a cloud that doesn't know this box yet register it (decision D22).
@@ -274,9 +278,13 @@ class WebSocketLink:
             "software": self.software,
             "mode": status.get("mode"),
             "light": status.get("light"),
-            "capabilities": ["light", "button"],
+            "capabilities": (["button", *self._agent.generic_commands] if generic else ["light", "button"]),
             **claim_fields,
         }
+        if generic and status.get("state"):
+            hello["state"] = status["state"]
+        if generic and getattr(self._agent, "tools", None):
+            hello["tools"] = self._agent.tools  # P3 (D104): the box's own abilities
         await ws.send(json.dumps(hello))
         welcome = await self._receive(ws, self.t.open_timeout)
         if welcome.get("type") != "welcome":
@@ -397,6 +405,8 @@ class WebSocketLink:
             "light": status.get("light"),
             "network": status.get("network") or {},
         }
+        if status.get("state"):
+            message["state"] = status["state"]  # protocol 2: what the box is doing
         if message != self._last_status:
             self._last_status = message
             self._put(message)
@@ -413,6 +423,18 @@ class WebSocketLink:
     def _command(self, message: dict) -> None:
         cid, name, args = message.get("id"), message.get("name"), message.get("args", {})
         if not isinstance(cid, str):
+            return
+        if name == "tools.call" and self._agent is not None and isinstance(args, dict):
+            # P3 (D104): one of the box's own tools; its answer goes back as content.
+            try:
+                ok, words = self._agent.call_tool(args)
+            except Exception:
+                log.exception("the box's own tool %r failed", args.get("name"))
+                ok, words = False, "failed"
+            answer = {"type": "result", "id": cid, "ok": ok, "content": str(words)[:4000]}
+            if not ok:
+                answer["error"] = words if words in ("bad_args", "unknown_tool") else "failed"
+            self._put(answer)
             return
         if not isinstance(name, str) or not isinstance(args, dict):
             ok, error = False, "bad_args"
@@ -438,8 +460,12 @@ class WebSocketLink:
             return  # events while offline are not kept in protocol 1
         if kind == "status":
             self._queue_status()
+        elif kind == "tools":
+            if getattr(self._agent, "handlers", None):
+                self._put({"type": "tools", "tools": self._agent.tools})
         elif kind == "event":
-            self._put({"type": "event", "at": _now_iso(), **data})
+            state = self._agent.status().get("state") if self._agent is not None else None
+            self._put({"type": "event", "at": _now_iso(), **data, **({"state": state} if state else {})})
 
     # ------------------------------------------------------------ reachability
 

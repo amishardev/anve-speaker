@@ -82,8 +82,14 @@ class VoiceTalk:
         on_sound: Callable[[bytes], Any] | None = None,
         on_event: Callable[[dict], Any] | None = None,
         open_timeout: float = 15.0,
+        notice: str | None = None,
+        opening: str | None = None,
     ) -> None:
+        """notice: the job the cloud asked this box to tell (notice.show, D101):
+        ANVE then says how it ended first, before the person speaks."""
         self.url = voice_url(cloud_url)
+        self.notice = notice
+        self.opening = opening  # protocol 2: the token from the cloud's `listen`, so ANVE speaks first
         self.identity = identity
         self.on_sound = on_sound
         self.on_event = on_event
@@ -107,12 +113,17 @@ class VoiceTalk:
                 nonce = first.get("nonce")
                 if first.get("type") != "challenge" or not isinstance(nonce, str):
                     return self._finish(_ended("failed", "the cloud didn't start with a challenge"))
-                await ws.send(json.dumps({
+                hello = {
                     "type": "hello",
                     "protocol": PROTOCOL,
                     "device_id": self.identity.device_id,
                     "signature": self.identity.sign_voice_challenge(nonce),
-                }))
+                }
+                if self.notice is not None:
+                    hello["notice"] = self.notice
+                if self.opening is not None:
+                    hello["opening"] = self.opening
+                await ws.send(json.dumps(hello))
                 async for message in ws:
                     if isinstance(message, bytes):
                         await _call(self.on_sound, message)
