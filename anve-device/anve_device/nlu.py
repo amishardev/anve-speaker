@@ -86,11 +86,19 @@ _YES = (r"(?:haa?n|ha|hanji|haanji|ji|jee|yes|yeah|yep|yup|sure|ok|okay|theek ha
         r"zaroor|zarur|bilkul|chalo|go ahead|of course)")
 _POINT = {"it", "ise", "isko", "use", "usko", "this", "that", "one", "ye", "yeh", "wo", "woh", "wahi", "vahi",
           "wala", "wali", "wale"}
-# A podcast of the person's own, which ANVE made ("mera podcast", "kal wala episode", "the latest
-# podcast"): ANVE plays it. A named one ("Lex Fridman podcast") is still searched here.
+# A podcast of the person's own, which ANVE made ("mera podcast", "kal wala episode", "budget wala
+# podcast", "podcast shuru se sunao", "the previous episode"): ANVE plays it. A show named without
+# any of these ("Lex Fridman ka podcast") is still searched here.
 _MINE = r"\b(?:my|mera|meri|mere|hamara|hamari|hamare|our|apna|apni|apne)\b"
-_OWN_EPISODE = (r"(?:(?:the|that|this|latest|last|new|newest|kal|aaj|wala|wali|wale|wo|woh|ye|yeh|pichla|"
-                r"pichhla|naya|nayi|purana|wahi|vahi|ka|ki|ke)\s+)*(?:podcasts?|episodes?)(?:\s+(?:wala|wali|wale))?")
+_REFER = {"purana", "purani", "purane", "pichla", "pichhla", "pichli", "pichhli", "pichle", "pichhle", "doosra",
+          "dusra", "doosri", "dusri", "other", "another", "previous", "earlier", "old", "older", "pehla", "pehle",
+          "next", "agla", "agli", "naya", "nayi", "new", "newest", "latest", "last", "kal", "aaj", "jo", "ek"}
+_OWN_EPISODE = rf"(?:(?:{'|'.join(sorted(_REFER | _POINT | {'the', 'a', 'ka', 'ki', 'ke'}))})\s+)*(?:podcasts?|episodes?)" \
+               r"(?:\s+(?:wala|wali|wale))?"
+_ONCE_MORE = (r"\b(?:shuru se|starting|from the (?:start|beginning|top)|from start|again|phir se|fir se|dobara|"
+              r"continue|start)\b")
+_NO = r"\b(?:no|nope|nah|not|don'?t|nahi+n?|nahin|mat)\b"
+_MUSIC_WORDS = r"\b(?:gaana|gaane|gana|gane|song|songs|music|radio|jazz|lofi|classical|indie)\b"
 _GENERIC = {"", "music", "song", "songs", "something", "anything", "gaana", "gaane", "gana", "gane", "kuch",
             "koi", "some", "any", "a song", "some music", "kuch gaane", "koi gaana", "kuch bhi", "tunes"}
 
@@ -201,9 +209,11 @@ def _play(t: str, ctx: dict | None = None) -> dict | None:
                        r"please|thoda|sa)\b", " ", q)
     if q is None:
         return None
-    if re.search(r"\b(podcasts?|episodes?)\b", q) and not re.search(r"\b(youtube|yt|you tube)\b", t) and (
-            re.search(_MINE, q) or re.fullmatch(_OWN_EPISODE, q.strip(" .?!"))):
-        return None    # one ANVE made for the person (the ANVE Box cloud's podcasts): ANVE plays it
+    if re.search(r"\b(podcasts?|episodes?)\b", q) and not re.search(r"\b(youtube|yt|you tube)\b", t):
+        own = re.sub(r"\s+", " ", re.sub(_ONCE_MORE, " ", q)).strip(" .?!")
+        if re.search(_MINE, q) or re.fullmatch(_OWN_EPISODE, own) or \
+                re.search(r"\b\w+ (?:wala|wali|wale) (?:podcasts?|episodes?)\b", t):
+            return None    # one ANVE made for the person (the ANVE Box cloud's podcasts): ANVE plays it
     q = re.sub(r"\b(on|in|from) (youtube|yt|you tube|the internet|web)\b", " ", q)
     q = re.sub(r"[.?!]", " ", q)
     q = re.sub(r"\b(please|for me|right now|now|yaar|na|zara|if you can|thanks|thank you)\s*$", " ", q)
@@ -211,6 +221,13 @@ def _play(t: str, ctx: dict | None = None) -> dict | None:
     rest = re.sub(rf"\b{_YES}\b", " ", q).split()
     if (q and not rest) or (rest and all(word in _POINT for word in rest)):
         return None    # "haan, sunao", "yes, play it", "haan, woh wala sunao": an answer to ANVE, not a song
+    if (ctx or {}).get("asked") and not re.search(_MUSIC_WORDS, t):
+        # Just after ANVE asked ("Sunaoon?"): a no, or words for another of hers ("nahi, purana wala
+        # sunao", "no, play the other one"), answers her; "jazz bajao" or a song's name still plays here.
+        if re.search(_NO, t) or (rest and all(word in _POINT or word in _REFER for word in rest)):
+            return None
+    if (ctx or {}).get("asked"):
+        q = re.sub(rf"^(?:{_NO}\s*)+", "", q).strip()  # "nahi, arijit ke gaane bajao": arijit
     if len(q) > 80 or re.search(r"\b(recording|meeting|voicemail|message|note|email|game)\b", q):
         return None
     if re.search(r"\bradio\b", q):
