@@ -6,7 +6,9 @@ socket (speakerlink.py). This class does them with what the speaker already has,
 the box link what the speaker is doing:
 
     listen   a chime, then a talk ANVE opens with the cloud's token ("your deck is ready")
-    play     one of the speaker's own sounds: chime, notice, mark, error
+    play     one of the speaker's own sounds: chime, notice, mark, error; or, with a link,
+             a podcast episode ANVE made, played as the speaker's own music (skills.Episode),
+             and where it stopped told back (play.stopped) for "podcast continue karo"
     stop     the talk, the sound, the recording, or all of them
     record   start recording the meeting the cloud made, or stop
     tools    the speaker's own abilities, offered to ANVE in talks through this box:
@@ -99,6 +101,11 @@ class BoxBody:
     def wake(self):
         self.link.send({"type": "event", "name": "wake"})
 
+    def episode_stopped(self, podcast: str, position: float, why: str):
+        """A podcast episode stopped here: where and why, for the cloud (play.stopped)."""
+        self.link.send({"type": "event", "name": "play.stopped", "podcast": podcast, "position": position, "why": why})
+        self.dev.look()
+
     def long_press(self) -> bool:
         """A long press, for the cloud to decide (D114). False if the box link isn't there:
         then the speaker starts the meeting itself, as before."""
@@ -137,6 +144,8 @@ class BoxBody:
             log.info("the cloud asks for %s", name)
             if name == "listen":
                 await self._listen(args)
+            elif name == "play" and "url" in args:
+                await self._play_link(args)
             elif name == "play":
                 self._play(args.get("sound"), args.get("channel", "alert"))
             elif name == "stop":
@@ -163,6 +172,22 @@ class BoxBody:
             d.playback.play(tone(SOUNDS[args["chime"]]))
         await d.open_talk(str(args.get("opening") or ""))
 
+    async def _play_link(self, args: dict):
+        """A podcast episode from the cloud's link (its P2), from where its person stopped.
+        The box link checked the arguments; a speaker that can't play it says it failed."""
+        d = self.dev
+        media = getattr(d, "media", None)
+        podcast, start = str(args.get("podcast") or ""), float(args.get("start") or 0)
+        if media is None or d.meeting:
+            log.info("play: an episode can't play now (%s)", "a meeting" if media else "no music here")
+            self.link.send({"type": "event", "name": "play.stopped", "podcast": podcast, "position": start,
+                            "why": "failed"})
+            return
+        media.episode.on_stopped = self.episode_stopped   # the speaker makes its music after this body
+        await media.play_episode(str(args["url"]), start, podcast, str(args.get("title") or ""))
+        log.info("playing a podcast episode from %.0f s", start)
+        d.look()
+
     def _play(self, sound, channel: str):
         d = self.dev
         if sound not in SOUNDS:
@@ -178,6 +203,8 @@ class BoxBody:
         if what in ("play", "all"):
             d.alarm_until = d.reply_until = 0.0
             d.playback.flush()
+            if getattr(d, "media", None) is not None:
+                await d.media.episode.stop("stopped")
         if what in ("record", "all") and d.meeting:
             await d.meeting_stop("for the cloud")
         d.look()

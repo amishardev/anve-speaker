@@ -65,6 +65,11 @@ GRACE_S = 60.0                        # how long "can't reach ANVE" is ridden ou
 
 # protocol 2 (part E of the agreement)
 GENERIC = ("listen", "play", "stop", "record")
+# Podcasts (the ANVE Box cloud's P2): `play` with a link to an episode, streamed by the
+# speaker as its own music; it says where it stopped (play.stopped). Not a command of its
+# own: named in the hello so the cloud knows this box can.
+PLAY_LINK = "play.link"
+PLAY_STOPPED_WHY = ("paused", "ended", "stopped", "failed")
 ACTIVITIES = ("idle", "listening", "speaking", "recording", "playing")
 SOUNDS = ("chime", "notice", "mark", "error")
 CHANNELS = ("dialog", "alert", "music")
@@ -262,7 +267,8 @@ class BoxAgent:
 
     @property
     def generic_commands(self) -> list:
-        return ["light", *sorted(n for n in self.handlers if n in GENERIC)]
+        given = [n for n in self.handlers if n in GENERIC]
+        return ["light", *sorted(given + ([PLAY_LINK] if "play" in given else []))]
 
     def _command(self, name: str, args: dict) -> tuple:
         """`listen`, `play`, `stop` or `record`: checked here, answered at once from what
@@ -275,6 +281,8 @@ class BoxAgent:
         activity = self.doing.get("activity", "idle")
         if name == "listen" and (activity in ("listening", "speaking", "recording") or self.doing.get("muted")):
             return False, "busy"
+        if name == "play" and "url" in args and activity in ("listening", "speaking", "recording"):
+            return False, "busy"                       # an episode waits for a talk or a meeting
         if name == "record" and args.get("action") == "start" and activity == "recording":
             return False, "busy"
         if not self.speaker.send({"type": "command", "name": name, "args": args}):
@@ -304,6 +312,16 @@ class BoxAgent:
 
     def heard_wake_word(self):
         self._tell("event", {"name": "wake"})
+
+    def play_stopped(self, podcast, position, why):
+        """An episode from a link stopped on the speaker (podcasts, P2): where, in seconds,
+        and why, for the cloud, which keeps the place. Odd values are left out."""
+        if not isinstance(podcast, str) or not 0 < len(podcast) <= 64 or why not in PLAY_STOPPED_WHY:
+            return
+        if isinstance(position, bool) or not isinstance(position, (int, float)) or position < 0:
+            return
+        self._tell("event", {"name": "play.stopped", "podcast": podcast, "position": round(float(position), 1),
+                             "why": why})
 
     def set_tools(self, tools: list, answers: dict | None = None):
         self.tools = [dict(t) for t in tools if isinstance(t, dict) and isinstance(t.get("name"), str)]
@@ -339,6 +357,8 @@ class BoxAgent:
             self.pressed_long()
         elif kind == "event" and message.get("name") == "wake":
             self.heard_wake_word()
+        elif kind == "event" and message.get("name") == "play.stopped":
+            self.play_stopped(message.get("podcast"), message.get("position"), message.get("why"))
         elif kind == "tools" and isinstance(message.get("tools"), list):
             self.set_tools(message["tools"], message.get("answers") if isinstance(message.get("answers"), dict) else None)
 
@@ -454,6 +474,13 @@ def _bad_args(name: str, args: dict) -> bool:
     if name == "listen":
         return (not isinstance(args.get("opening"), str) or not args["opening"]
                 or args.get("chime") not in (None, *SOUNDS) or args.get("light") not in (None, *PATTERNS))
+    if name == "play" and "url" in args:              # podcasts (P2): an episode from a link
+        url, start, podcast = args.get("url"), args.get("start", 0), args.get("podcast")
+        return (not isinstance(url, str) or not url.startswith(("https://", "http://")) or len(url) > 2000
+                or any(c in url for c in " \t\r\n'\"\\`$;|&<>")
+                or isinstance(start, bool) or not isinstance(start, (int, float)) or start < 0
+                or not isinstance(podcast, str) or not 0 < len(podcast) <= 64
+                or not isinstance(args.get("title", ""), str) or args.get("channel", "music") != "music")
     if name == "play":
         return args.get("sound") not in SOUNDS or args.get("channel", "alert") not in CHANNELS
     if name == "stop":
