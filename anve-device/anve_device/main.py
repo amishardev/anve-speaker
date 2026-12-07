@@ -140,7 +140,8 @@ class Device:
         self.fillers = skills.Fillers() if cfg["thinking"]["mode"] == "voice" else None
         self.heard = ""                               # this request, as ANVE reports it
         self.said = ""                                # ANVE's words since the person last spoke
-        self.anve_asked = False                       # ...ended in a question ("Sunaoon?"): see _ctx
+        self.anve_asked = False                       # ...ended in a question ("Sunaoon?")
+        self.heard_asked = False                      # this request answers that question: see _ctx
         self.skill_done_for = ""
         self.drop_reply_until = 0.0                   # ANVE's own answer to a local skill
         self.thinking = self.tool_pending = False
@@ -290,7 +291,7 @@ class Device:
         return {"playing": playing,
                 "paused": bool(m and not playing and m.browser.has_media),
                 "last": self.last_intent, "age": time.monotonic() - self.last_intent_t,
-                "asked": self.anve_asked}
+                "asked": self.heard_asked}
 
     def _understand(self, text: str) -> dict | None:
         if not self.media:
@@ -515,6 +516,8 @@ class Device:
                 # announcement, so stop throwing reply audio away
                 self.drop_reply_until = 0.0
             else:
+                if not self.heard:                    # a request's first words: had ANVE just asked?
+                    self.heard_asked = self.anve_asked  # kept with them, past the talk's end
                 self.heard += str(m.get("text") or "")
                 if self.media:
                     if not self.holding and (COMMAND_LIKE.match(self.heard)

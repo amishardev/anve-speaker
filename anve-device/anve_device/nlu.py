@@ -49,7 +49,8 @@ _DEV = {
     "किसने": "kisne", "बनाया": "banaya", "तुम्हें": "tumhe", "तुम्हे": "tumhe", "आपको": "aapko", "तुमको": "tumko",
     "इसको": "isko", "पॉज़": "pause", "पॉज": "pause", "नेक्स्ट": "next", "हे": "hey", "ज़रा": "zara", "जरा": "zara",
     "हाँ": "haan", "हां": "haan", "जी": "ji", "ठीक": "theek", "ज़रूर": "zaroor", "जरूर": "zaroor",
-    "बिल्कुल": "bilkul", "पॉडकास्ट": "podcast", "एपिसोड": "episode",
+    "बिल्कुल": "bilkul", "पॉडकास्ट": "podcast", "एपिसोड": "episode", "मेरा": "mera", "मेरी": "meri",
+    "मेरे": "mere", "हमारा": "hamara", "वाला": "wala", "वाली": "wali", "वो": "woh", "वह": "woh", "कल": "kal",
 }
 _FILL = {"please", "plz", "kindly", "just", "uh", "um", "hmm", "like", "yaar", "bhai", "na", "toh", "ji",
          "zara", "actually", "okay", "ok", "hey", "hi", "hello", "now", "abhi", "ab", "anve", "anvi", "anvay",
@@ -83,8 +84,13 @@ _PLAY_HI = r"(?:bajao|baja do|baja|chalao|chala do|chala|lagao|laga do|laga|suna
 # at what ANVE just offered. Such a request is ANVE's (the ANVE Box cloud plays its podcasts).
 _YES = (r"(?:haa?n|ha|hanji|haanji|ji|jee|yes|yeah|yep|yup|sure|ok|okay|theek hai|thik hai|theek|thik|"
         r"zaroor|zarur|bilkul|chalo|go ahead|of course)")
-_THAT = {"it", "ise", "isko", "use", "usko", "this", "that", "ye", "yeh", "wo", "woh", "this one", "that one",
-         "wahi", "vahi"}
+_POINT = {"it", "ise", "isko", "use", "usko", "this", "that", "one", "ye", "yeh", "wo", "woh", "wahi", "vahi",
+          "wala", "wali", "wale"}
+# A podcast of the person's own, which ANVE made ("mera podcast", "kal wala episode", "the latest
+# podcast"): ANVE plays it. A named one ("Lex Fridman podcast") is still searched here.
+_MINE = r"\b(?:my|mera|meri|mere|hamara|hamari|hamare|our|apna|apni|apne)\b"
+_OWN_EPISODE = (r"(?:(?:the|that|this|latest|last|new|newest|kal|aaj|wala|wali|wale|wo|woh|ye|yeh|pichla|"
+                r"pichhla|naya|nayi|purana|wahi|vahi|ka|ki|ke)\s+)*(?:podcasts?|episodes?)(?:\s+(?:wala|wali|wale))?")
 _GENERIC = {"", "music", "song", "songs", "something", "anything", "gaana", "gaane", "gana", "gane", "kuch",
             "koi", "some", "any", "a song", "some music", "kuch gaane", "koi gaana", "kuch bhi", "tunes"}
 
@@ -195,14 +201,16 @@ def _play(t: str, ctx: dict | None = None) -> dict | None:
                        r"please|thoda|sa)\b", " ", q)
     if q is None:
         return None
-    if re.search(r"\b(podcasts?|episodes?)\b", q) and not re.search(r"\b(youtube|yt|you tube)\b", t):
+    if re.search(r"\b(podcasts?|episodes?)\b", q) and not re.search(r"\b(youtube|yt|you tube)\b", t) and (
+            re.search(_MINE, q) or re.fullmatch(_OWN_EPISODE, q.strip(" .?!"))):
         return None    # one ANVE made for the person (the ANVE Box cloud's podcasts): ANVE plays it
     q = re.sub(r"\b(on|in|from) (youtube|yt|you tube|the internet|web)\b", " ", q)
     q = re.sub(r"[.?!]", " ", q)
     q = re.sub(r"\b(please|for me|right now|now|yaar|na|zara|if you can|thanks|thank you)\s*$", " ", q)
     q = re.sub(r"\s+", " ", q).strip(" -'")
-    if re.fullmatch(rf"(?:{_YES}\b\s*)+", q) or q in _THAT:
-        return None    # "haan, sunao", "yes, play it": an answer to ANVE, not a song called "haan"
+    rest = re.sub(rf"\b{_YES}\b", " ", q).split()
+    if (q and not rest) or (rest and all(word in _POINT for word in rest)):
+        return None    # "haan, sunao", "yes, play it", "haan, woh wala sunao": an answer to ANVE, not a song
     if len(q) > 80 or re.search(r"\b(recording|meeting|voicemail|message|note|email|game)\b", q):
         return None
     if re.search(r"\bradio\b", q):
