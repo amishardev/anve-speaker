@@ -139,6 +139,8 @@ class Device:
             if cfg["skills"]["enabled"] else None
         self.fillers = skills.Fillers() if cfg["thinking"]["mode"] == "voice" else None
         self.heard = ""                               # this request, as ANVE reports it
+        self.said = ""                                # ANVE's words since the person last spoke
+        self.anve_asked = False                       # ...ended in a question ("Sunaoon?"): see _ctx
         self.skill_done_for = ""
         self.drop_reply_until = 0.0                   # ANVE's own answer to a local skill
         self.thinking = self.tool_pending = False
@@ -281,12 +283,14 @@ class Device:
 
     def _ctx(self) -> dict:
         """What the speaker is doing, for nlu.understand: the same words mean different
-        things with music on, with music paused, or right after a volume change."""
+        things with music on, with music paused, right after a volume change, or just
+        after ANVE asked something ("Sunaoon?" "Sunao": the answer is ANVE's)."""
         m = self.media
         playing = bool(m and (m.playing or m.ducked))
         return {"playing": playing,
                 "paused": bool(m and not playing and m.browser.has_media),
-                "last": self.last_intent, "age": time.monotonic() - self.last_intent_t}
+                "last": self.last_intent, "age": time.monotonic() - self.last_intent_t,
+                "asked": self.anve_asked}
 
     def _understand(self, text: str) -> dict | None:
         if not self.media:
@@ -453,6 +457,9 @@ class Device:
                 self.skill_done_for = ""
                 self.holding, self.held = False, []
                 self.thinking = self.tool_pending = False
+                if self.said:                         # what ANVE said last: was it a question?
+                    self.anve_asked = self.said.rstrip().endswith(("?", "？"))
+                    self.said = ""
             elif s == "thinking":
                 self.thinking = True
                 if self._think_task is None or self._think_task.done():
@@ -461,6 +468,7 @@ class Device:
                 self.thinking = self.tool_pending = False
             elif s == "idle":
                 self.thinking = False                 # a pending tool keeps the fillers going
+                self.said, self.anve_asked = "", False
                 if self.media and self.media.ducked:
                     asyncio.create_task(self._unduck_when_quiet())
             if m.get("rec"):
@@ -517,6 +525,7 @@ class Device:
                     asyncio.create_task(self._maybe_skill())
         elif t == "transcript.out":
             log.debug("%s %s", t, m.get("text"))
+            self.said = (self.said + str(m.get("text") or ""))[-400:]
         elif t == "tool.call":
             log.info("tool call: %s", m.get("name"))
             if m.get("name") not in ("confirm_action", "cancel_action"):

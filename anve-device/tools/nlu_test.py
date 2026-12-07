@@ -12,6 +12,7 @@ from anve_device.nlu import understand  # noqa: E402
 P = {"playing": True}                    # music is playing
 Z = {"paused": True}                     # music is paused
 N = {}                                   # nothing is on
+A = {"asked": True}                      # ANVE's last words were a question ("Sunaoon?")
 def after(last, age=10, **kw):
     return {"last": last, "age": age, **kw}
 UP, DOWN = {"do": "volume", "step": 0.1}, {"do": "volume", "step": -0.1}
@@ -125,6 +126,27 @@ CASES = [
     ("play jazz", N, {"do": "radio", "station": "jazz"}),
     ("put on some lofi music", N, {"do": "radio", "station": "lofi"}),
     ("I want to hear Blinding Lights", N, {"do": "youtube", "query": "blinding lights"}),
+    # --- ANVE's podcasts (the ANVE Box cloud's), and answers to ANVE: ANVE's, not the speaker's ---
+    # Checked on the virtual speaker, 7 Dec 2026: "Haan, sunao" to "Sunaoon?" was searched on
+    # YouTube as "haan", which stopped the episode the cloud had just started.
+    ("play my podcast", N, None),
+    ("mera podcast sunao", N, None),
+    ("मेरा पॉडकास्ट सुनाओ", N, None),
+    ("kal wala podcast chalao", N, None),
+    ("play the latest episode", N, None),
+    ("play the lex fridman podcast on youtube", N, {"do": "youtube", "query": "lex fridman podcast"}),
+    ("Haan, sunao.", N, None),
+    ("हाँ, सुनाओ", N, None),
+    ("haan ji chalao", N, None),
+    ("Yes, play it.", N, None),
+    ("ok play it", N, None),
+    ("Sunao.", A, None),
+    ("sunao na", A, None),
+    ("sunao", N, {"do": "radio", "station": "default"}),
+    ("gaana bajao", A, {"do": "radio", "station": "default"}),
+    ("play jazz", A, {"do": "radio", "station": "jazz"}),
+    ("arijit singh ke gaane bajao", A, {"do": "youtube", "query": "arijit singh"}),
+    ("Haan Main Galat bajao", N, {"do": "youtube", "query": "haan main galat"}),
     # --- who made the speaker (only when asked) ---
     ("Who made you?", N, {"do": "maker"}),
     ("hey anve who built you", N, {"do": "maker"}),

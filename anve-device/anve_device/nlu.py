@@ -12,7 +12,8 @@ answers it). It works on meaning-carrying words, not sentence shapes, and it use
     ctx = {"playing": bool,   something is playing right now (or turned down to listen)
            "paused":  bool,   something is paused and can go on
            "last":    dict,   the last device action, e.g. {"do": "volume", "step": 0.1}
-           "age":     float}  seconds since that action
+           "age":     float,  seconds since that action
+           "asked":   bool}   ANVE's last words in this talk were a question ("Sunaoon?")
 
     "awaaz kam karo", "it's too loud", "thoda aur", "gaana band karo", "ye nahi, agla
     lagao", "kaunsa gaana hai", "Arijit ke gaane bajao", "what's the volume"
@@ -47,6 +48,8 @@ _DEV = {
     "गया": "gaya", "रहा": "raha", "सुनाई": "sunai", "दे": "de", "मत": "mat", "अब": "ab", "इसे": "ise",
     "किसने": "kisne", "बनाया": "banaya", "तुम्हें": "tumhe", "तुम्हे": "tumhe", "आपको": "aapko", "तुमको": "tumko",
     "इसको": "isko", "पॉज़": "pause", "पॉज": "pause", "नेक्स्ट": "next", "हे": "hey", "ज़रा": "zara", "जरा": "zara",
+    "हाँ": "haan", "हां": "haan", "जी": "ji", "ठीक": "theek", "ज़रूर": "zaroor", "जरूर": "zaroor",
+    "बिल्कुल": "bilkul", "पॉडकास्ट": "podcast", "एपिसोड": "episode",
 }
 _FILL = {"please", "plz", "kindly", "just", "uh", "um", "hmm", "like", "yaar", "bhai", "na", "toh", "ji",
          "zara", "actually", "okay", "ok", "hey", "hi", "hello", "now", "abhi", "ab", "anve", "anvi", "anvay",
@@ -76,6 +79,12 @@ _RESUME = {"resume", "continue", "unpause", "chalu", "wapas", "chalao", "chala",
            "start", "shuru"}
 _PLAY_EN = r"(?:start playing|play|put on|listen to|i want to hear|i wanna hear)"
 _PLAY_HI = r"(?:bajao|baja do|baja|chalao|chala do|chala|lagao|laga do|laga|sunao|suna do|suna|play karo|play kar do|play kardo|play kar)"
+# "Sunaoon?" "Haan, sunao": words that answer ANVE are never a song's name, and "play it" points
+# at what ANVE just offered. Such a request is ANVE's (the ANVE Box cloud plays its podcasts).
+_YES = (r"(?:haa?n|ha|hanji|haanji|ji|jee|yes|yeah|yep|yup|sure|ok|okay|theek hai|thik hai|theek|thik|"
+        r"zaroor|zarur|bilkul|chalo|go ahead|of course)")
+_THAT = {"it", "ise", "isko", "use", "usko", "this", "that", "ye", "yeh", "wo", "woh", "this one", "that one",
+         "wahi", "vahi"}
 _GENERIC = {"", "music", "song", "songs", "something", "anything", "gaana", "gaane", "gana", "gane", "kuch",
             "koi", "some", "any", "a song", "some music", "kuch gaane", "koi gaana", "kuch bhi", "tunes"}
 
@@ -167,7 +176,10 @@ def _follow_up(ws: list, ctx: dict) -> dict | None:
     return None
 
 
-def _play(t: str) -> dict | None:
+def _play(t: str, ctx: dict | None = None) -> dict | None:
+    if (ctx or {}).get("asked") and re.fullmatch(
+            rf"(?:(?:{_YES}|{_PLAY_HI}|{_PLAY_EN}|na|please|abhi|now|do|de)\b[\s.?!]*)+", t):
+        return None    # a bare "sunao" just after ANVE asked something ("Sunaoon?"): ANVE's to answer
     m = re.search(rf"\b{_PLAY_EN}\b(.*)$", t)
     q = None
     if m:
@@ -183,10 +195,14 @@ def _play(t: str) -> dict | None:
                        r"please|thoda|sa)\b", " ", q)
     if q is None:
         return None
+    if re.search(r"\b(podcasts?|episodes?)\b", q) and not re.search(r"\b(youtube|yt|you tube)\b", t):
+        return None    # one ANVE made for the person (the ANVE Box cloud's podcasts): ANVE plays it
     q = re.sub(r"\b(on|in|from) (youtube|yt|you tube|the internet|web)\b", " ", q)
     q = re.sub(r"[.?!]", " ", q)
     q = re.sub(r"\b(please|for me|right now|now|yaar|na|zara|if you can|thanks|thank you)\s*$", " ", q)
     q = re.sub(r"\s+", " ", q).strip(" -'")
+    if re.fullmatch(rf"(?:{_YES}\b\s*)+", q) or q in _THAT:
+        return None    # "haan, sunao", "yes, play it": an answer to ANVE, not a song called "haan"
     if len(q) > 80 or re.search(r"\b(recording|meeting|voicemail|message|note|email|game)\b", q):
         return None
     if re.search(r"\bradio\b", q):
@@ -252,7 +268,7 @@ def _clause(t: str, ctx: dict) -> dict | None:
     if paused and not playing and len(core) <= 4 and _RESUME & s and \
             not [w for w in core if w not in _RESUME and w not in _MUSIC and w not in ("again", "phir", "se", "back", "karo")]:
         return {"do": "resume"}
-    return _play(t)
+    return _play(t, ctx)
 
 
 def understand(text: str, ctx: dict | None = None) -> dict | None:

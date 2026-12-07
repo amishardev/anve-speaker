@@ -186,6 +186,8 @@ class BoxBody:
                             "why": "failed"})
             return
         media.episode.on_stopped = self.episode_stopped   # the speaker makes its music after this body
+        # ANVE answered the words that asked for it ("haan, sunao"): the speaker's own skills leave them
+        d.skill_done_for = (getattr(d, "heard", "") or "").strip()
         await media.play_episode(str(args["url"]), start, podcast, str(args.get("title") or ""))
         log.info("playing a podcast episode from %.0f s", start)
         d.look()
