@@ -151,6 +151,8 @@ class BoxBody:
             elif name == "stop":
                 await self._stop(args.get("what"))
             elif name == "record" and args.get("action") == "start":
+                if getattr(self.dev, "media", None) is not None:
+                    await self.dev.media.episode.stop("paused")    # an episode isn't recorded into the meeting
                 why = await self.dev.meeting_start(str(args.get("meeting") or ""), "for the cloud")
                 if why:
                     log.info("the meeting could not start: %s", why)
