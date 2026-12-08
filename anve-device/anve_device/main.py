@@ -453,7 +453,6 @@ class Device:
                         "rec": m.get("rec", 0)}
             s = self.srv["s"]
             if s == "listening" and self.srv["cloud"]:
-                self.offers.anve_done()               # her turn, if any, is over: did it ask?
                 self.heard, self.drop_reply_until = "", 0.0       # a new request begins
                 self.skill_done_for = ""
                 self.holding, self.held = False, []
@@ -464,7 +463,6 @@ class Device:
                     self._think_task = asyncio.create_task(self._think_aloud())
             elif s == "speaking":
                 self.thinking = self.tool_pending = False
-                self.offers.anve_speaks()
             elif s == "idle":
                 self.thinking = False                 # a pending tool keeps the fillers going
                 self.offers.idle()
