@@ -222,12 +222,17 @@ def _play(t: str, ctx: dict | None = None) -> dict | None:
     if (q and not rest) or (rest and all(word in _POINT for word in rest)):
         return None    # "haan, sunao", "yes, play it", "haan, woh wala sunao": an answer to ANVE, not a song
     if (ctx or {}).get("asked") and not re.search(_MUSIC_WORDS, t):
-        # Just after ANVE asked ("Sunaoon?"): a no, or words for another of hers ("nahi, purana wala
-        # sunao", "no, play the other one"), answers her; "jazz bajao" or a song's name still plays here.
-        if re.search(_NO, t) or (rest and all(word in _POINT or word in _REFER for word in rest)):
+        # Just after ANVE asked ("Sunaoon?"): what's left besides a no only points at another of hers
+        # ("nahi, purana wala sunao", "no, play the other one"), or says which one it was ("yeh wala
+        # nahi, jo main sun rahi thi woh lagao"): it answers her. A song's name ("nahi, Kesariya
+        # bajao", "play Don't Stop Me Now") or "kuch bajao" still plays here.
+        left = [word for word in rest if not re.fullmatch(_NO, word)]
+        if (left and all(word in _POINT or word in _REFER for word in left)) or \
+                (re.search(_NO, t) and "jo" in left):
             return None
-    if (ctx or {}).get("asked"):
-        q = re.sub(rf"^(?:{_NO}\s*)+", "", q).strip()  # "nahi, arijit ke gaane bajao": arijit
+        q = re.sub(r"^(?:(?:no|nope|nah|nahi+n?|nahin)\b\s*)+", "", q).strip()  # "nahi, kesariya": kesariya
+    elif (ctx or {}).get("asked"):
+        q = re.sub(r"^(?:(?:no|nope|nah|nahi+n?|nahin)\b\s*)+", "", q).strip()  # "nahi, arijit ke gaane": arijit
     if len(q) > 80 or re.search(r"\b(recording|meeting|voicemail|message|note|email|game)\b", q):
         return None
     if re.search(r"\bradio\b", q):
