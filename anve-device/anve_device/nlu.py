@@ -13,7 +13,8 @@ answers it). It works on meaning-carrying words, not sentence shapes, and it use
            "paused":  bool,   something is paused and can go on
            "last":    dict,   the last device action, e.g. {"do": "volume", "step": 0.1}
            "age":     float,  seconds since that action
-           "offered": bool}   ANVE has just offered to play something ("Aapka podcast ready hai. Sunaoon?")
+           "offered": bool,   the ANVE Box cloud said ANVE asks whether or which to play ("Sunaoon?")
+           "asked":   bool}   ANVE asked something since the person's last request (any "?")
 
     "awaaz kam karo", "it's too loud", "thoda aur", "gaana band karo", "ye nahi, agla
     lagao", "kaunsa gaana hai", "Arijit ke gaane bajao", "what's the volume"
@@ -191,6 +192,9 @@ def _follow_up(ws: list, ctx: dict) -> dict | None:
 
 
 def _play(t: str, ctx: dict | None = None) -> dict | None:
+    if (ctx or {}).get("asked") and re.fullmatch(
+            rf"(?:(?:{_YES}|{_PLAY_HI}|{_PLAY_EN}|na|please|abhi|now|do|de|it|ise|isko)\b[\s.?!]*)+", t):
+        return None    # a bare "sunao" just after ANVE asked something ("Kya main ise sunaoon?"): hers
     offered = (ctx or {}).get("offered")   # handled in _clause; here only its music
     if re.search(rf"\b(?:mat|nahi+n?|nahin|don'?t|do not)\s+(?:{_PLAY_HI}|{_PLAY_EN})"
                  rf"(?:\s+(?:it|this|that|one|ise|isko|abhi|na|please|yaar|bhai|now))*[\s.?!]*$", t):

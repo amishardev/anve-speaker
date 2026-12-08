@@ -141,6 +141,8 @@ class Device:
         self.heard = ""                               # this request, as ANVE reports it
         self.offers = nlu.OfferWatch()                # does the next request answer ANVE's offer to play?
         self.heard_offered = False                    # this request does: see _ctx
+        self.anve_asked = False                       # ANVE asked something since the last request ("?")
+        self.heard_asked = False                      # ...before this request: see _ctx
         self.skill_done_for = ""
         self.drop_reply_until = 0.0                   # ANVE's own answer to a local skill
         self.thinking = self.tool_pending = False
@@ -290,7 +292,7 @@ class Device:
         return {"playing": playing,
                 "paused": bool(m and not playing and m.browser.has_media),
                 "last": self.last_intent, "age": time.monotonic() - self.last_intent_t,
-                "offered": self.heard_offered}
+                "offered": self.heard_offered, "asked": self.heard_asked}
 
     def _understand(self, text: str) -> dict | None:
         if not self.media:
@@ -466,6 +468,7 @@ class Device:
             elif s == "idle":
                 self.thinking = False                 # a pending tool keeps the fillers going
                 self.offers.idle()
+                self.anve_asked = False
                 if self.media and self.media.ducked:
                     asyncio.create_task(self._unduck_when_quiet())
             if m.get("rec"):
@@ -515,6 +518,7 @@ class Device:
                 if not self.heard:                    # a request's first words: had ANVE just offered?
                     # kept with them past the talk's end; the offer is answered once they speak
                     self.heard_offered = self.offers.person_starts()
+                    self.heard_asked, self.anve_asked = self.anve_asked, False
                 self.heard += str(m.get("text") or "")
                 if self.media:
                     if not self.holding and (COMMAND_LIKE.match(self.heard)
@@ -530,6 +534,8 @@ class Device:
         elif t == "transcript.out":
             log.debug("%s %s", t, m.get("text"))
             self.offers.anve_said(str(m.get("text") or ""))
+            if "?" in str(m.get("text") or "") or "？" in str(m.get("text") or ""):
+                self.anve_asked = True
         elif t == "tool.call":
             log.info("tool call: %s", m.get("name"))
             if m.get("name") not in ("confirm_action", "cancel_action"):

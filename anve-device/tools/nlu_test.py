@@ -13,6 +13,7 @@ P = {"playing": True}                    # music is playing
 Z = {"paused": True}                     # music is paused
 N = {}                                   # nothing is on
 O = {"offered": True}                    # ANVE has just offered to play something ("Sunaoon?")
+Q = {"asked": True}                      # ANVE asked something, with no offer from the cloud
 def after(last, age=10, **kw):
     return {"last": last, "age": age, **kw}
 UP, DOWN = {"do": "volume", "step": 0.1}, {"do": "volume", "step": -0.1}
@@ -179,6 +180,15 @@ CASES = [
     ("Nahi, doosra wala", {"offered": True, "playing": True}, None),
     ("Ruko", {"offered": True, "playing": True}, None),
     ("Haan, koi gaana bajao", N, {"do": "radio", "station": "default"}),
+    # after any question of ANVE's, bare yes or play words are hers (f7cb35c's rule, kept)
+    ("sunao", Q, None),
+    ("Play.", Q, None),
+    ("Chalao", Q, None),
+    ("Suna do", Q, None),
+    ("Sunao na", Q, None),
+    ("play something", Q, {"do": "radio", "station": "default"}),
+    ("Kesariya bajao", Q, {"do": "youtube", "query": "kesariya"}),
+    ("jazz bajao", Q, {"do": "radio", "station": "jazz"}),
     # yes, no and "which one" words alone are an answer to ANVE, offered or not
     ("Haan, pichhla wala sunao", N, None),
     ("Nahi, purana wala sunao", N, None),
