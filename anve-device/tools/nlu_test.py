@@ -185,6 +185,9 @@ CASES = [
     ("naya wala sunao", N, None),
     ("Sprint wala laga do", N, {"do": "youtube", "query": "sprint"}),
     ("Purani Jeans bajao", N, {"do": "youtube", "query": "purani jeans"}),
+    ("purane gaane bajao", N, {"do": "youtube", "query": "purane"}),  # as on his main
+    ("naya gaana sunao", N, {"do": "youtube", "query": "naya"}),
+    ("Nahi, koi gaana bajao", O, {"do": "radio", "station": "default"}),
     ("Haan, gaana band karo aur podcast sunao", {"offered": True, "playing": True}, None),
     ("Nahi, doosra wala", P, {"do": "next"}),  # with nothing offered, as on his main
     ("बाद में सुनाओ ना", O, None),

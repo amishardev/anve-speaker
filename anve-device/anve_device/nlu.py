@@ -222,9 +222,11 @@ def _play(t: str, ctx: dict | None = None) -> dict | None:
     if re.search(_MUSIC_WORDS, t):  # "haan, koi gaana bajao": music, after a yes
         q = re.sub(rf"^(?:{_YES}\b\s*)+", "", q).strip()
     rest = re.sub(rf"\b{_YES}\b", " ", q).split()
-    if (q and not rest) or (rest and all(word in _POINT or word in _REFER or word in _NO_WORDS for word in rest)):
+    if (q and not rest) or (rest and not re.search(_MUSIC_WORDS, t) and
+                            all(word in _POINT or word in _REFER or word in _NO_WORDS for word in rest)):
         # "haan, sunao", "yes, play it", "haan, woh wala sunao", "nahi, purana wala sunao", "naya wala
-        # sunao": yes, no and "which one" words are an answer to ANVE, never a song's name
+        # sunao": yes, no and "which one" words are an answer to ANVE, never a song's name. Not when the
+        # sentence names music: "purane gaane bajao" is a search for "purane", as on main.
         return None
     if offered:  # music, after turning ANVE's offer down: "nahi, arijit ke gaane bajao" searches "arijit"
         q = re.sub(r"^(?:(?:no|nope|nah|nahi+n?|nahin)\b\s*)+", "", q).strip()
