@@ -98,6 +98,8 @@ _OWN_EPISODE = rf"(?:(?:{'|'.join(sorted(_REFER | _POINT | {'the', 'a', 'ka', 'k
 _ONCE_MORE = (r"\b(?:shuru se|starting|from the (?:start|beginning|top)|from start|again|phir se|fir se|dobara|"
               r"continue|start)\b")
 _NO = r"\b(?:no|nope|nah|not|don'?t|nahi+n?|nahin|mat)\b"
+_LATER = {"abhi", "baad", "mein", "later", "now", "yet", "kuch", "kuchh", "koi", "bhi", "anything", "something",
+          "any", "some", "rehne", "do", "de"}
 _MUSIC_WORDS = r"\b(?:gaana|gaane|gana|gane|song|songs|music|radio|jazz|lofi|classical|indie)\b"
 _GENERIC = {"", "music", "song", "songs", "something", "anything", "gaana", "gaane", "gana", "gane", "kuch",
             "koi", "some", "any", "a song", "some music", "kuch gaane", "koi gaana", "kuch bhi", "tunes"}
@@ -222,13 +224,16 @@ def _play(t: str, ctx: dict | None = None) -> dict | None:
     if (q and not rest) or (rest and all(word in _POINT for word in rest)):
         return None    # "haan, sunao", "yes, play it", "haan, woh wala sunao": an answer to ANVE, not a song
     if (ctx or {}).get("asked") and not re.search(_MUSIC_WORDS, t):
-        # Just after ANVE asked ("Sunaoon?"): what's left besides a no only points at another of hers
-        # ("nahi, purana wala sunao", "no, play the other one"), or says which one it was ("yeh wala
-        # nahi, jo main sun rahi thi woh lagao"): it answers her. A song's name ("nahi, Kesariya
-        # bajao", "play Don't Stop Me Now") or "kuch bajao" still plays here.
+        # Just after ANVE asked ("Sunaoon?"): a no with nothing else, or only "later" or "anything"
+        # ("mat sunao", "abhi nahi, baad mein sunao", "no, don't play anything"), turns her down; what's
+        # left besides a no that only points at another of hers ("nahi, purana wala sunao", "no, play
+        # the other one"), or says which one it was ("yeh wala nahi, jo main sun rahi thi woh lagao"),
+        # answers her. A song's name ("nahi, Kesariya bajao", "play Don't Stop Me Now") or "kuch
+        # bajao" still plays here.
         left = [word for word in rest if not re.fullmatch(_NO, word)]
-        if (left and all(word in _POINT or word in _REFER for word in left)) or \
-                (re.search(_NO, t) and "jo" in left):
+        said_no = re.search(_NO, t)
+        if (said_no and all(word in _POINT or word in _REFER or word in _LATER for word in left)) or \
+                (left and all(word in _POINT or word in _REFER for word in left)) or (said_no and "jo" in left):
             return None
         q = re.sub(r"^(?:(?:no|nope|nah|nahi+n?|nahin)\b\s*)+", "", q).strip()  # "nahi, kesariya": kesariya
     elif (ctx or {}).get("asked"):

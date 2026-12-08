@@ -155,6 +155,11 @@ CASES = [
     ("play Don't Stop Me Now", A, {"do": "youtube", "query": "don't stop me"}),
     ("play Don't Stop Me Now", N, {"do": "youtube", "query": "don't stop me"}),
     ("kuch bajao", A, {"do": "radio", "station": "default"}),
+    ("मत सुनाओ", A, None),
+    ("Nahi, mat sunao", A, None),
+    ("Abhi mat chalao", A, None),
+    ("Abhi nahi, baad mein sunao", A, None),
+    ("No, don't play anything", A, None),
     ("purana wala sunao", A, None),
     ("Raj Shamani wala podcast chalao", N, None),  # "wala" with "podcast": taken for one of the person's own
     ("Haan, sunao.", N, None),
