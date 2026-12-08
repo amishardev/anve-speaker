@@ -285,12 +285,14 @@ class Device:
 
     def _ctx(self) -> dict:
         """What the speaker is doing, for nlu.understand: the same words mean different
-        things with music on, with music paused, right after a volume change, or just
-        after ANVE offered to play something ("Sunaoon?" "Sunao": the answer is ANVE's)."""
+        things with music on, with music paused, with a podcast episode paused, right after
+        a volume change, or just after ANVE offered to play something ("Sunaoon?" "Sunao":
+        the answer is ANVE's)."""
         m = self.media
         playing = bool(m and (m.playing or m.ducked))
         return {"playing": playing,
                 "paused": bool(m and not playing and m.browser.has_media),
+                "episode": bool(m and m.episode.paused is not None and not m.episode.playing),
                 "last": self.last_intent, "age": time.monotonic() - self.last_intent_t,
                 "offered": self.heard_offered, "asked": self.heard_asked}
 

@@ -14,7 +14,8 @@ answers it). It works on meaning-carrying words, not sentence shapes, and it use
            "last":    dict,   the last device action, e.g. {"do": "volume", "step": 0.1}
            "age":     float,  seconds since that action
            "offered": bool,   the ANVE Box cloud said ANVE asks whether or which to play ("Sunaoon?")
-           "asked":   bool}   ANVE asked something since the person's last request (any "?")
+           "asked":   bool,   ANVE asked something since the person's last request (any "?")
+           "episode": bool}   a podcast episode from the ANVE Box cloud is paused here (a talk pauses one)
 
     "awaaz kam karo", "it's too loud", "thoda aur", "gaana band karo", "ye nahi, agla
     lagao", "kaunsa gaana hai", "Arijit ke gaane bajao", "what's the volume"
@@ -298,6 +299,7 @@ def _clause(t: str, ctx: dict) -> dict | None:
     s = set(ws)
     core = [w for w in ws if w not in _FILL]
     playing, paused = bool(ctx.get("playing")), bool(ctx.get("paused"))
+    episode = bool(ctx.get("episode"))
     # "Who made you?": the owner asked (26 Nov 2026) that the speaker say who built it,
     # and only when someone asks. About the speaker itself ("you", "this", "ANVE"), not
     # "who made the Taj Mahal".
@@ -326,14 +328,17 @@ def _clause(t: str, ctx: dict) -> dict | None:
         return v
     if _NOT_OURS & s:
         return None
-    # stop / pause the music: only when there is music, and only a short order
-    if (playing or paused) and _STOP & s and len(core) <= 6:
-        other = [w for w in core if w not in _STOP and w not in _MUSIC and w not in ("up", "off", "kijiye", "bhi", "sab")]
+    # stop / pause the music: only when there is music, and only a short order. A podcast episode paused
+    # here counts: "Hey ANVE, stop" keeps it paused, here, and never reaches ANVE, who has no tool to
+    # pause it (on 8 Dec 2026 she once played it on instead). "Podcast band karo" too.
+    if (playing or paused or episode) and _STOP & s and len(core) <= 6:
+        other = [w for w in core if w not in _STOP and w not in _MUSIC and w not in ("up", "off", "kijiye", "bhi", "sab")
+                 and not (episode and w in ("podcast", "podcasts", "episode", "episodes"))]
         if "bas" in s and not ({"karo", "kar", "band", "ho", "gaya"} & s or len(core) == 1):
             other.append("bas")                               # "bas" is also just "only"
         if not other and playing:
             return {"do": "pause"}
-        if not other and paused and not playing:
+        if not other and (paused or episode) and not playing:
             return {"do": "pause"}
     if re.search(r"\bturn (it |the music |this )?off\b|\bswitch (it |the music )?off\b", t) and playing:
         return {"do": "pause"}

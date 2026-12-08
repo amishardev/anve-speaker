@@ -14,6 +14,7 @@ Z = {"paused": True}                     # music is paused
 N = {}                                   # nothing is on
 O = {"offered": True}                    # ANVE has just offered to play something ("Sunaoon?")
 Q = {"asked": True}                      # ANVE asked something, with no offer from the cloud
+E = {"episode": True}                    # a podcast episode is paused here (a talk pauses one)
 def after(last, age=10, **kw):
     return {"last": last, "age": age, **kw}
 UP, DOWN = {"do": "volume", "step": 0.1}, {"do": "volume", "step": -0.1}
@@ -95,6 +96,23 @@ CASES = [
     ("गाना बंद करो", P, {"do": "pause"}),
     ("shut up", P, {"do": "pause"}),
     ("stop", N, None),
+    # a podcast episode paused here: a stop keeps it paused, on the speaker, never ANVE's (8 Dec 2026)
+    ("stop", E, {"do": "pause"}),
+    ("Stop.", E, {"do": "pause"}),
+    ("ruko", E, {"do": "pause"}),
+    ("रुको", E, {"do": "pause"}),
+    ("bas", E, {"do": "pause"}),
+    ("bas karo", E, {"do": "pause"}),
+    ("podcast band karo", E, {"do": "pause"}),
+    ("stop the podcast", E, {"do": "pause"}),
+    ("ise roko", E, {"do": "pause"}),
+    ("podcast continue karo", E, None),
+    ("Stop. Podcast continue karo.", E, None),
+    ("bas itna hi chahiye", E, None),
+    ("stop recording", E, None),
+    ("band karo ye meeting", E, None),
+    ("Stop.", {**E, "offered": True}, None),  # the answer to ANVE's offer stays hers
+    ("podcast band karo", P, None),           # music on and no episode paused: as before
     ("stop recording", P, None),
     ("stop the timer", P, None),
     ("band karo ye meeting", P, None),
@@ -305,7 +323,7 @@ def main():
                              and all(abs(got.get(k, 0) - want.get(k, 0)) < 1e-9 for k in ("step", "level")))
         if not ok:
             bad += 1
-            print(f"WRONG  {text!r}  ({'music on' if ctx.get('playing') else 'paused' if ctx.get('paused') else 'nothing on'})"
+            print(f"WRONG  {text!r}  ({'music on' if ctx.get('playing') else 'paused' if ctx.get('paused') else 'episode paused' if ctx.get('episode') else 'nothing on'})"
                   f"\n       got  {got}\n       want {want}")
     print(f"{len(CASES) - bad} of {len(CASES)} sentences understood as intended")
     return 1 if bad else 0
