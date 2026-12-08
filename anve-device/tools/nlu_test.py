@@ -12,7 +12,7 @@ from anve_device.nlu import understand  # noqa: E402
 P = {"playing": True}                    # music is playing
 Z = {"paused": True}                     # music is paused
 N = {}                                   # nothing is on
-A = {"asked": True}                      # ANVE's last words were a question ("Sunaoon?")
+O = {"offered": True}                    # ANVE has just offered to play something ("Sunaoon?")
 def after(last, age=10, **kw):
     return {"last": last, "age": age, **kw}
 UP, DOWN = {"do": "volume", "step": 0.1}, {"do": "volume", "step": -0.1}
@@ -147,46 +147,55 @@ CASES = [
     ("play the previous episode", N, None),
     ("budget wala podcast sunao", N, None),
     ("Lex Fridman ka podcast chalao", N, {"do": "youtube", "query": "lex fridman ka podcast"}),
-    ("Nahi, purana wala sunao", A, None),
-    ("No, play the other one", A, None),
-    ("Yeh wala nahi, jo main sun rahi thi woh lagao", A, None),
-    ("nahi, arijit ke gaane bajao", A, {"do": "youtube", "query": "arijit"}),
-    # Just after ANVE asked: any no is hers (the safer side), unless music is named as music
-    ("Nahi, Kesariya bajao", A, None),
-    ("Nahi, Kesariya gaana bajao", A, {"do": "youtube", "query": "kesariya"}),
+    ("Nahi, purana wala sunao", O, None),
+    ("No, play the other one", O, None),
+    ("Yeh wala nahi, jo main sun rahi thi woh lagao", O, None),
+    ("nahi, arijit ke gaane bajao", O, {"do": "youtube", "query": "arijit"}),
+    # Just after ANVE offered to play something: the answer is hers, unless it names music as music
+    ("Nahi, Kesariya bajao", O, None),
+    ("Nahi, Kesariya gaana bajao", O, {"do": "youtube", "query": "kesariya"}),
     ("Nahi, Kesariya bajao", N, {"do": "youtube", "query": "nahi kesariya"}),  # as before, with nothing asked
-    ("play Don't Stop Me Now", A, None),
+    ("play Don't Stop Me Now", O, None),
     ("play Don't Stop Me Now", N, {"do": "youtube", "query": "don't stop me"}),
-    ("kuch bajao", A, {"do": "radio", "station": "default"}),
-    ("मत सुनाओ", A, None),
-    ("Nahi, mat sunao", A, None),
-    ("Abhi mat chalao", A, None),
-    ("Abhi nahi, baad mein sunao", A, None),
-    ("No, don't play anything", A, None),
-    ("Nahi yaar, mat sunao", A, None),
-    ("Nahi bhai, abhi mat chalao", A, None),
-    ("ना, मत सुनाओ", A, None),
-    ("Baad mein sunao", A, None),
-    ("Nahi, kuch aur bajao", A, None),
-    ("purana wala sunao", A, None),
+    ("kuch bajao", O, None),
+    ("kuch bajao", N, {"do": "radio", "station": "default"}),
+    ("मत सुनाओ", O, None),
+    ("Nahi, mat sunao", O, None),
+    ("Abhi mat chalao", O, None),
+    ("Abhi nahi, baad mein sunao", O, None),
+    ("No, don't play anything", O, None),
+    ("Nahi yaar, mat sunao", O, None),
+    ("Nahi bhai, abhi mat chalao", O, None),
+    ("ना, मत सुनाओ", O, None),
+    ("Baad mein sunao", O, None),
+    ("Nahi, kuch aur bajao", O, None),
+    ("purana wala sunao", O, None),
     # A no right before the play word is never a play, asked or not
     ("mat sunao", N, None),
     ("abhi mat chalao yaar", N, None),
     ("don't play it", N, None),
-    ("सुनाओ ना", N, {"do": "radio", "station": "default"}),
-    ("सुनाओ ना", A, None),
+    ("सुनाओ ना", N, None),  # as on his main: the Devanagari ना ends no play
+    ("सुनाओ ना", O, None),
+    ("बाद में सुनाओ ना", O, None),
+    ("पुराना वाला सुनाओ ना", O, None),
+    ("Na, baad mein sunao", O, None),
+    ("Yaar, baad mein sunao", O, None),
+    # After any other question of ANVE's ("Aur kuch?"), the speaker plays as on his main
+    ("Kesariya bajao", N, {"do": "youtube", "query": "kesariya"}),
+    ("play something", N, {"do": "radio", "station": "default"}),
+    ("play anything", N, {"do": "radio", "station": "default"}),
     ("Raj Shamani wala podcast chalao", N, None),  # "wala" with "podcast": taken for one of the person's own
     ("Haan, sunao.", N, None),
     ("हाँ, सुनाओ", N, None),
     ("haan ji chalao", N, None),
     ("Yes, play it.", N, None),
     ("ok play it", N, None),
-    ("Sunao.", A, None),
-    ("sunao na", A, None),
+    ("Sunao.", O, None),
+    ("sunao na", O, None),
     ("sunao", N, {"do": "radio", "station": "default"}),
-    ("gaana bajao", A, {"do": "radio", "station": "default"}),
-    ("play jazz", A, {"do": "radio", "station": "jazz"}),
-    ("arijit singh ke gaane bajao", A, {"do": "youtube", "query": "arijit singh"}),
+    ("gaana bajao", O, {"do": "radio", "station": "default"}),
+    ("play jazz", O, {"do": "radio", "station": "jazz"}),
+    ("arijit singh ke gaane bajao", O, {"do": "youtube", "query": "arijit singh"}),
     ("Haan Main Galat bajao", N, {"do": "youtube", "query": "haan main galat"}),
     # --- who made the speaker (only when asked) ---
     ("Who made you?", N, {"do": "maker"}),

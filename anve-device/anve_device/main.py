@@ -44,6 +44,11 @@ COMMAND_LIKE = re.compile(r"\W*((hey|hi|ok|okay) [\w']+\W+)?(please |can you |co
                           r"(play|pause|stop|resume|skip|next|open|volume|put on|turn (it|the)|"
                           r"(set|change|make|increase|decrease|raise|lower|reduce|turn up|turn down) "
                           r"(the )?(speaker )?volume)\b", re.I)
+#: ANVE offering to play something, as her question ends ("Aapka podcast ready hai. Sunaoon?"):
+#: the answer is hers (nlu.py, ctx "offered"), never the speaker's own music
+OFFER = re.compile(r"podcast|episode|पॉडकास्ट|एपिसोड|\bsunaa?oo?n\b|\bsunaun\b|\bsunau\b|\bchalaa?oo?n\b|"
+                   r"\bchalaun\b|\bbajaa?oo?n\b|\bplay kar(?:u|oo)n\b|\bplay kar doon\b|\b(?:shall|should|can) i "
+                   r"play\b|सुनाऊँ|सुनाऊं|चलाऊँ|चलाऊं|बजाऊँ|बजाऊं", re.I)
 
 
 def _be_nice():
@@ -140,8 +145,8 @@ class Device:
         self.fillers = skills.Fillers() if cfg["thinking"]["mode"] == "voice" else None
         self.heard = ""                               # this request, as ANVE reports it
         self.said = ""                                # ANVE's words since the person last spoke
-        self.anve_asked = False                       # ...ended in a question ("Sunaoon?")
-        self.heard_asked = False                      # this request answers that question: see _ctx
+        self.anve_offered = False                     # ...offered to play something ("Sunaoon?")
+        self.heard_offered = False                    # this request answers that offer: see _ctx
         self.skill_done_for = ""
         self.drop_reply_until = 0.0                   # ANVE's own answer to a local skill
         self.thinking = self.tool_pending = False
@@ -285,13 +290,13 @@ class Device:
     def _ctx(self) -> dict:
         """What the speaker is doing, for nlu.understand: the same words mean different
         things with music on, with music paused, right after a volume change, or just
-        after ANVE asked something ("Sunaoon?" "Sunao": the answer is ANVE's)."""
+        after ANVE offered to play something ("Sunaoon?" "Sunao": the answer is ANVE's)."""
         m = self.media
         playing = bool(m and (m.playing or m.ducked))
         return {"playing": playing,
                 "paused": bool(m and not playing and m.browser.has_media),
                 "last": self.last_intent, "age": time.monotonic() - self.last_intent_t,
-                "asked": self.heard_asked}
+                "offered": self.heard_offered}
 
     def _understand(self, text: str) -> dict | None:
         if not self.media:
@@ -458,8 +463,9 @@ class Device:
                 self.skill_done_for = ""
                 self.holding, self.held = False, []
                 self.thinking = self.tool_pending = False
-                if self.said:                         # what ANVE said last: was it a question?
-                    self.anve_asked = self.said.rstrip().endswith(("?", "？"))
+                if self.said:                         # what ANVE said last: an offer to play?
+                    said = self.said.rstrip()
+                    self.anve_offered = said.endswith(("?", "？")) and bool(OFFER.search(said[-160:]))
                     self.said = ""
             elif s == "thinking":
                 self.thinking = True
@@ -469,7 +475,7 @@ class Device:
                 self.thinking = self.tool_pending = False
             elif s == "idle":
                 self.thinking = False                 # a pending tool keeps the fillers going
-                self.said, self.anve_asked = "", False
+                self.said, self.anve_offered = "", False
                 if self.media and self.media.ducked:
                     asyncio.create_task(self._unduck_when_quiet())
             if m.get("rec"):
@@ -516,8 +522,8 @@ class Device:
                 # announcement, so stop throwing reply audio away
                 self.drop_reply_until = 0.0
             else:
-                if not self.heard:                    # a request's first words: had ANVE just asked?
-                    self.heard_asked = self.anve_asked  # kept with them, past the talk's end
+                if not self.heard:                    # a request's first words: had ANVE just offered?
+                    self.heard_offered = self.anve_offered  # kept with them, past the talk's end
                 self.heard += str(m.get("text") or "")
                 if self.media:
                     if not self.holding and (COMMAND_LIKE.match(self.heard)
