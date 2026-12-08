@@ -179,6 +179,12 @@ CASES = [
     ("Nahi, doosra wala", {"offered": True, "playing": True}, None),
     ("Ruko", {"offered": True, "playing": True}, None),
     ("Haan, koi gaana bajao", N, {"do": "radio", "station": "default"}),
+    # yes, no and "which one" words alone are an answer to ANVE, offered or not
+    ("Haan, pichhla wala sunao", N, None),
+    ("Nahi, purana wala sunao", N, None),
+    ("naya wala sunao", N, None),
+    ("Sprint wala laga do", N, {"do": "youtube", "query": "sprint"}),
+    ("Purani Jeans bajao", N, {"do": "youtube", "query": "purani jeans"}),
     ("Haan, gaana band karo aur podcast sunao", {"offered": True, "playing": True}, None),
     ("Nahi, doosra wala", P, {"do": "next"}),  # with nothing offered, as on his main
     ("बाद में सुनाओ ना", O, None),

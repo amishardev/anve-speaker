@@ -97,6 +97,7 @@ _OWN_EPISODE = rf"(?:(?:{'|'.join(sorted(_REFER | _POINT | {'the', 'a', 'ka', 'k
                r"(?:\s+(?:wala|wali|wale))?"
 _ONCE_MORE = (r"\b(?:shuru se|starting|from the (?:start|beginning|top)|from start|again|phir se|fir se|dobara|"
               r"continue|start)\b")
+_NO_WORDS = {"no", "nope", "nah", "not", "don't", "dont", "nahi", "nahii", "nahin", "mat"}
 _MUSIC_WORDS = r"\b(?:gaana|gaane|gana|gane|song|songs|music|radio|jazz|lofi|classical|indie)\b"
 _GENERIC = {"", "music", "song", "songs", "something", "anything", "gaana", "gaane", "gana", "gane", "kuch",
             "koi", "some", "any", "a song", "some music", "kuch gaane", "koi gaana", "kuch bhi", "tunes"}
@@ -221,8 +222,10 @@ def _play(t: str, ctx: dict | None = None) -> dict | None:
     if re.search(_MUSIC_WORDS, t):  # "haan, koi gaana bajao": music, after a yes
         q = re.sub(rf"^(?:{_YES}\b\s*)+", "", q).strip()
     rest = re.sub(rf"\b{_YES}\b", " ", q).split()
-    if (q and not rest) or (rest and all(word in _POINT for word in rest)):
-        return None    # "haan, sunao", "yes, play it", "haan, woh wala sunao": an answer to ANVE, not a song
+    if (q and not rest) or (rest and all(word in _POINT or word in _REFER or word in _NO_WORDS for word in rest)):
+        # "haan, sunao", "yes, play it", "haan, woh wala sunao", "nahi, purana wala sunao", "naya wala
+        # sunao": yes, no and "which one" words are an answer to ANVE, never a song's name
+        return None
     if offered:  # music, after turning ANVE's offer down: "nahi, arijit ke gaane bajao" searches "arijit"
         q = re.sub(r"^(?:(?:no|nope|nah|nahi+n?|nahin)\b\s*)+", "", q).strip()
     if len(q) > 80 or re.search(r"\b(recording|meeting|voicemail|message|note|email|game)\b", q):
