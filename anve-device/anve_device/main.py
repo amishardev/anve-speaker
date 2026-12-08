@@ -44,11 +44,6 @@ COMMAND_LIKE = re.compile(r"\W*((hey|hi|ok|okay) [\w']+\W+)?(please |can you |co
                           r"(play|pause|stop|resume|skip|next|open|volume|put on|turn (it|the)|"
                           r"(set|change|make|increase|decrease|raise|lower|reduce|turn up|turn down) "
                           r"(the )?(speaker )?volume)\b", re.I)
-#: ANVE offering to play something, as her question ends ("Aapka podcast ready hai. Sunaoon?"):
-#: the answer is hers (nlu.py, ctx "offered"), never the speaker's own music
-OFFER = re.compile(r"podcast|episode|पॉडकास्ट|एपिसोड|\bsunaa?oo?n\b|\bsunaun\b|\bsunau\b|\bchalaa?oo?n\b|"
-                   r"\bchalaun\b|\bbajaa?oo?n\b|\bplay kar(?:u|oo)n\b|\bplay kar doon\b|\b(?:shall|should|can) i "
-                   r"play\b|सुनाऊँ|सुनाऊं|चलाऊँ|चलाऊं|बजाऊँ|बजाऊं", re.I)
 
 
 def _be_nice():
@@ -145,7 +140,8 @@ class Device:
         self.fillers = skills.Fillers() if cfg["thinking"]["mode"] == "voice" else None
         self.heard = ""                               # this request, as ANVE reports it
         self.said = ""                                # ANVE's words since the person last spoke
-        self.anve_offered = False                     # ...offered to play something ("Sunaoon?")
+        self.offer_pending = False                    # the cloud: ANVE is about to offer to play something
+        self.anve_offered = False                     # ...and her last words did ("Sunaoon?")
         self.heard_offered = False                    # this request answers that offer: see _ctx
         self.skill_done_for = ""
         self.drop_reply_until = 0.0                   # ANVE's own answer to a local skill
@@ -463,9 +459,8 @@ class Device:
                 self.skill_done_for = ""
                 self.holding, self.held = False, []
                 self.thinking = self.tool_pending = False
-                if self.said:                         # what ANVE said last: an offer to play?
-                    said = self.said.rstrip()
-                    self.anve_offered = said.endswith(("?", "？")) and bool(OFFER.search(said[-160:]))
+                if self.said:                         # ANVE has spoken: was it the offer the cloud announced?
+                    self.anve_offered, self.offer_pending = self.offer_pending, False
                     self.said = ""
             elif s == "thinking":
                 self.thinking = True
@@ -475,7 +470,7 @@ class Device:
                 self.thinking = self.tool_pending = False
             elif s == "idle":
                 self.thinking = False                 # a pending tool keeps the fillers going
-                self.said, self.anve_offered = "", False
+                self.said, self.anve_offered, self.offer_pending = "", False, False
                 if self.media and self.media.ducked:
                     asyncio.create_task(self._unduck_when_quiet())
             if m.get("rec"):
@@ -532,6 +527,10 @@ class Device:
                         self.playback.flush()         # cut a "Sorry" that already started
                         self.reply_until = 0.0
                     asyncio.create_task(self._maybe_skill())
+        elif t == "offer":
+            # The ANVE Box cloud has asked ANVE to offer to play something at this box ("Aapka
+            # podcast ready hai. Sunaoon?"): the answer that follows is hers (nlu, ctx "offered").
+            self.offer_pending = True
         elif t == "transcript.out":
             log.debug("%s %s", t, m.get("text"))
             self.said = (self.said + str(m.get("text") or ""))[-400:]

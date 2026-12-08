@@ -176,6 +176,10 @@ CASES = [
     ("don't play it", N, None),
     ("सुनाओ ना", N, None),  # as on his main: the Devanagari ना ends no play
     ("सुनाओ ना", O, None),
+    ("Nahi, doosra wala", {"offered": True, "playing": True}, None),
+    ("Ruko", {"offered": True, "playing": True}, None),
+    ("Haan, koi gaana bajao", N, {"do": "radio", "station": "default"}),
+    ("Nahi, doosra wala", P, {"do": "next"}),  # with nothing offered, as on his main
     ("बाद में सुनाओ ना", O, None),
     ("पुराना वाला सुनाओ ना", O, None),
     ("Na, baad mein sunao", O, None),

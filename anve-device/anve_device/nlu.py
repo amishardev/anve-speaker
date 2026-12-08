@@ -190,12 +190,7 @@ def _follow_up(ws: list, ctx: dict) -> dict | None:
 
 
 def _play(t: str, ctx: dict | None = None) -> dict | None:
-    offered = (ctx or {}).get("offered")
-    if offered and not (re.search(_MUSIC_WORDS, t) or re.search(r"\b(youtube|yt|you tube)\b", t)):
-        # ANVE has just offered to play something ("Aapka podcast ready hai. Sunaoon?"): the answer is
-        # hers, whatever its words or script ("haan, sunao", "nahi yaar, mat sunao", "बाद में सुनाओ ना",
-        # "purana wala sunao"), unless it plainly asks for music ("nahi, Kesariya gaana bajao").
-        return None
+    offered = (ctx or {}).get("offered")   # handled in _clause; here only its music
     if re.search(rf"\b(?:mat|nahi+n?|nahin|don'?t|do not)\s+(?:{_PLAY_HI}|{_PLAY_EN})"
                  rf"(?:\s+(?:it|this|that|one|ise|isko|abhi|na|please|yaar|bhai|now))*[\s.?!]*$", t):
         return None    # "mat sunao", "abhi mat chalao yaar", "don't play it": a no, never a play
@@ -223,6 +218,8 @@ def _play(t: str, ctx: dict | None = None) -> dict | None:
     q = re.sub(r"[.?!]", " ", q)
     q = re.sub(r"\b(please|for me|right now|now|yaar|na|zara|if you can|thanks|thank you)\s*$", " ", q)
     q = re.sub(r"\s+", " ", q).strip(" -'")
+    if re.search(_MUSIC_WORDS, t):  # "haan, koi gaana bajao": music, after a yes
+        q = re.sub(rf"^(?:{_YES}\b\s*)+", "", q).strip()
     rest = re.sub(rf"\b{_YES}\b", " ", q).split()
     if (q and not rest) or (rest and all(word in _POINT for word in rest)):
         return None    # "haan, sunao", "yes, play it", "haan, woh wala sunao": an answer to ANVE, not a song
@@ -242,6 +239,12 @@ def _play(t: str, ctx: dict | None = None) -> dict | None:
 
 
 def _clause(t: str, ctx: dict) -> dict | None:
+    if ctx.get("offered") and not (re.search(_MUSIC_WORDS, t) or re.search(r"\b(youtube|yt|you tube)\b", t)):
+        # The ANVE Box cloud said ANVE has just offered to play something ("Aapka podcast ready hai.
+        # Sunaoon?"): the answer is hers, whatever its words or script ("haan, sunao", "nahi yaar, mat
+        # sunao", "बाद में सुनाओ ना", "nahi, doosra wala", "ruko"), even with music turned down to listen,
+        # unless it plainly asks for music ("nahi, Kesariya gaana bajao").
+        return None
     ws = _words(t)
     if not ws or len(ws) > 22:
         return None
