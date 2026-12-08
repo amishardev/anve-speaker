@@ -51,6 +51,7 @@ _DEV = {
     "हाँ": "haan", "हां": "haan", "जी": "ji", "ठीक": "theek", "ज़रूर": "zaroor", "जरूर": "zaroor",
     "बिल्कुल": "bilkul", "पॉडकास्ट": "podcast", "एपिसोड": "episode", "मेरा": "mera", "मेरी": "meri",
     "मेरे": "mere", "हमारा": "hamara", "वाला": "wala", "वाली": "wali", "वो": "woh", "वह": "woh", "कल": "kal",
+    "ना": "na",
 }
 _FILL = {"please", "plz", "kindly", "just", "uh", "um", "hmm", "like", "yaar", "bhai", "na", "toh", "ji",
          "zara", "actually", "okay", "ok", "hey", "hi", "hello", "now", "abhi", "ab", "anve", "anvi", "anvay",
@@ -196,6 +197,8 @@ def _play(t: str, ctx: dict | None = None) -> dict | None:
     if (ctx or {}).get("asked") and re.fullmatch(
             rf"(?:(?:{_YES}|{_PLAY_HI}|{_PLAY_EN}|na|please|abhi|now|do|de)\b[\s.?!]*)+", t):
         return None    # a bare "sunao" just after ANVE asked something ("Sunaoon?"): ANVE's to answer
+    if re.search(rf"\b(?:mat|nahi+n?|nahin|don'?t|do not)\s+(?:{_PLAY_HI}|{_PLAY_EN})\b", t):
+        return None    # "mat sunao", "abhi nahi chalao", "don't play it": never a play, whoever asked
     m = re.search(rf"\b{_PLAY_EN}\b(.*)$", t)
     q = None
     if m:
@@ -223,20 +226,16 @@ def _play(t: str, ctx: dict | None = None) -> dict | None:
     rest = re.sub(rf"\b{_YES}\b", " ", q).split()
     if (q and not rest) or (rest and all(word in _POINT for word in rest)):
         return None    # "haan, sunao", "yes, play it", "haan, woh wala sunao": an answer to ANVE, not a song
-    if (ctx or {}).get("asked") and not re.search(_MUSIC_WORDS, t):
-        # Just after ANVE asked ("Sunaoon?"): a no with nothing else, or only "later" or "anything"
-        # ("mat sunao", "abhi nahi, baad mein sunao", "no, don't play anything"), turns her down; what's
-        # left besides a no that only points at another of hers ("nahi, purana wala sunao", "no, play
-        # the other one"), or says which one it was ("yeh wala nahi, jo main sun rahi thi woh lagao"),
-        # answers her. A song's name ("nahi, Kesariya bajao", "play Don't Stop Me Now") or "kuch
-        # bajao" still plays here.
-        left = [word for word in rest if not re.fullmatch(_NO, word)]
-        said_no = re.search(_NO, t)
-        if (said_no and all(word in _POINT or word in _REFER or word in _LATER for word in left)) or \
-                (left and all(word in _POINT or word in _REFER for word in left)) or (said_no and "jo" in left):
+    if (ctx or {}).get("asked") and not re.search(_MUSIC_WORDS, t) and \
+            not re.search(r"\b(youtube|yt|you tube)\b", t):
+        # Just after ANVE asked ("Sunaoon?"): any no ("nahi yaar, mat sunao", "nahi, purana wala sunao",
+        # "yeh wala nahi, jo main sun rahi thi woh lagao"), or only words for another of hers or for
+        # later ("purana wala sunao", "baad mein sunao"), answers her. Music, named as music or as on
+        # YouTube ("nahi, Kesariya gaana bajao", "kuch bajao"), still plays here; a bare song name
+        # after a no ("nahi, Kesariya bajao") is taken for an answer, the safer side.
+        if re.search(_NO, t) or (rest and all(word in _POINT or word in _REFER or word in _LATER for word in rest)):
             return None
-        q = re.sub(r"^(?:(?:no|nope|nah|nahi+n?|nahin)\b\s*)+", "", q).strip()  # "nahi, kesariya": kesariya
-    elif (ctx or {}).get("asked"):
+    if (ctx or {}).get("asked"):
         q = re.sub(r"^(?:(?:no|nope|nah|nahi+n?|nahin)\b\s*)+", "", q).strip()  # "nahi, arijit ke gaane": arijit
     if len(q) > 80 or re.search(r"\b(recording|meeting|voicemail|message|note|email|game)\b", q):
         return None

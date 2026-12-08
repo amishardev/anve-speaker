@@ -151,8 +151,11 @@ CASES = [
     ("No, play the other one", A, None),
     ("Yeh wala nahi, jo main sun rahi thi woh lagao", A, None),
     ("nahi, arijit ke gaane bajao", A, {"do": "youtube", "query": "arijit"}),
-    ("Nahi, Kesariya bajao", A, {"do": "youtube", "query": "kesariya"}),
-    ("play Don't Stop Me Now", A, {"do": "youtube", "query": "don't stop me"}),
+    # Just after ANVE asked: any no is hers (the safer side), unless music is named as music
+    ("Nahi, Kesariya bajao", A, None),
+    ("Nahi, Kesariya gaana bajao", A, {"do": "youtube", "query": "kesariya"}),
+    ("Nahi, Kesariya bajao", N, {"do": "youtube", "query": "nahi kesariya"}),  # as before, with nothing asked
+    ("play Don't Stop Me Now", A, None),
     ("play Don't Stop Me Now", N, {"do": "youtube", "query": "don't stop me"}),
     ("kuch bajao", A, {"do": "radio", "station": "default"}),
     ("मत सुनाओ", A, None),
@@ -160,7 +163,18 @@ CASES = [
     ("Abhi mat chalao", A, None),
     ("Abhi nahi, baad mein sunao", A, None),
     ("No, don't play anything", A, None),
+    ("Nahi yaar, mat sunao", A, None),
+    ("Nahi bhai, abhi mat chalao", A, None),
+    ("ना, मत सुनाओ", A, None),
+    ("Baad mein sunao", A, None),
+    ("Nahi, kuch aur bajao", A, None),
     ("purana wala sunao", A, None),
+    # A no right before the play word is never a play, asked or not
+    ("mat sunao", N, None),
+    ("abhi mat chalao yaar", N, None),
+    ("don't play it", N, None),
+    ("सुनाओ ना", N, {"do": "radio", "station": "default"}),
+    ("सुनाओ ना", A, None),
     ("Raj Shamani wala podcast chalao", N, None),  # "wala" with "podcast": taken for one of the person's own
     ("Haan, sunao.", N, None),
     ("हाँ, सुनाओ", N, None),
