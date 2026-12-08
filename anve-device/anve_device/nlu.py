@@ -107,6 +107,9 @@ _GENERIC = {"", "music", "song", "songs", "something", "anything", "gaana", "gaa
 
 def _clean(text: str) -> str:
     t = (text or "").lower().replace("’", "'")
+    # The danda ends a Hindi sentence, as a full stop does: the live model writes "रुको।", and a word
+    # looked up with it attached ("रुको।") is never found.
+    t = t.replace("॥", ".").replace("।", ".")
     t = re.sub(r"[ऀ-ॿ]+", lambda m: " " + _DEV.get(m.group(0), m.group(0)) + " ", t)
     t = re.sub(r"(\d)\s*%", r"\1 percent", t)
     t = re.sub(r"[^\w\s'.?!ऀ-ॿ-]", " ", t)
@@ -338,7 +341,9 @@ def _clause(t: str, ctx: dict) -> dict | None:
             other.append("bas")                               # "bas" is also just "only"
         if not other and playing:
             return {"do": "pause"}
-        if not other and (paused or episode) and not playing:
+        if not other and (paused or episode and not ctx.get("asked")) and not playing:
+            # (an episode paused here, but ANVE has just asked something: "Kaunsi meeting?" "Ruko."
+            # answers her, and the episode stays paused anyway)
             return {"do": "pause"}
     if re.search(r"\bturn (it |the music |this )?off\b|\bswitch (it |the music )?off\b", t) and playing:
         return {"do": "pause"}

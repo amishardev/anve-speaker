@@ -112,6 +112,14 @@ CASES = [
     ("stop recording", E, None),
     ("band karo ye meeting", E, None),
     ("Stop.", {**E, "offered": True}, None),  # the answer to ANVE's offer stays hers
+    ("Ruko.", {**E, "asked": True}, None),     # just after ANVE asked something: it answers her
+    ("stop", {**P, "asked": True}, {"do": "pause"}),  # music on: a stop is still the speaker's
+    # the live model ends a Hindi sentence with a danda: "स्टॉप।", "बस करो।"
+    ("स्टॉप।", E, {"do": "pause"}),
+    ("रुको।", E, {"do": "pause"}),
+    ("बस करो।", E, {"do": "pause"}),
+    ("बस।", E, {"do": "pause"}),
+    ("गाना बंद करो।", P, {"do": "pause"}),
     ("podcast band karo", P, None),           # music on and no episode paused: as before
     ("stop recording", P, None),
     ("stop the timer", P, None),
