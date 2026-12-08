@@ -464,6 +464,7 @@ class Device:
                     self._think_task = asyncio.create_task(self._think_aloud())
             elif s == "speaking":
                 self.thinking = self.tool_pending = False
+                self.offers.anve_speaks()
             elif s == "idle":
                 self.thinking = False                 # a pending tool keeps the fillers going
                 self.offers.idle()

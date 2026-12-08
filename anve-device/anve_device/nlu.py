@@ -241,30 +241,39 @@ def _play(t: str, ctx: dict | None = None) -> dict | None:
 class OfferWatch:
     """Whether the person's next request answers ANVE's offer to play something.
 
-    The ANVE Box cloud says when she is about to ask whether, or which, to play ("offer").
-    That only arms the watch: it turns active once she ends a turn with a question
-    ("Aapka podcast ready hai. Sunaoon?"), so a request the person makes before she
-    asks is theirs, and a turn of hers that asks nothing ("Aapke teen podcasts hain.")
-    sets nothing. The person's next words use it up: it answers one request."""
+    The ANVE Box cloud says when she is about to ask whether, or which, to play
+    ("offer"). The turn of hers it was sent for decides: if her words in it ask a
+    question ("Aapka podcast ready hai. Sunaoon?", even when that part of the
+    transcript comes late), the person's next request is hers; if that turn ends
+    and another of hers starts first, the offer is over ("...ban raha hai." then
+    "Aur kuch?" later sets nothing). A request the person makes before she has
+    said anything stays theirs, and the watch waits. Their next words use it up."""
 
     def __init__(self):
-        self.armed = self.active = False
+        self.armed = self.active = self.spoke = False
         self.said = ""
 
     def offer(self):                        # the cloud's {"type": "offer"}
-        self.armed = True
+        self.armed, self.spoke, self.said = True, False, ""
+
+    def anve_speaks(self):                  # her voice starts: a turn of hers begins
+        if self.armed and self.spoke:       # the turn the offer was for is over and asked nothing
+            self.armed = False
 
     def anve_said(self, text: str):         # a piece of her words (transcript.out)
         if self.armed:
             self.said += text or ""
+            if "?" in self.said or "？" in self.said:
+                self.armed, self.active = False, True
 
-    def anve_done(self):                    # her turn is over: the speaker listens again
-        if self.armed and self.said.rstrip().endswith(("?", "？")):
-            self.armed, self.active = False, True
-        self.said = ""
+    def anve_done(self):                    # her turn, if any, is over: the speaker listens again
+        if self.armed and self.said.strip():
+            self.spoke = True
 
     def person_starts(self) -> bool:        # the first words of a request: does it answer her?
         answered, self.active = self.active, False
+        if self.spoke:                      # she spoke since the offer and asked nothing
+            self.armed = False
         return answered
 
     def idle(self):                         # the talk is over
