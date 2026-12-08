@@ -238,12 +238,47 @@ def _play(t: str, ctx: dict | None = None) -> dict | None:
     return {"do": "youtube", "query": q}
 
 
+class OfferWatch:
+    """Whether the person's next request answers ANVE's offer to play something.
+
+    The ANVE Box cloud says when she is about to ask whether, or which, to play ("offer").
+    That only arms the watch: it turns active once she ends a turn with a question
+    ("Aapka podcast ready hai. Sunaoon?"), so a request the person makes before she
+    asks is theirs, and a turn of hers that asks nothing ("Aapke teen podcasts hain.")
+    sets nothing. The person's next words use it up: it answers one request."""
+
+    def __init__(self):
+        self.armed = self.active = False
+        self.said = ""
+
+    def offer(self):                        # the cloud's {"type": "offer"}
+        self.armed = True
+
+    def anve_said(self, text: str):         # a piece of her words (transcript.out)
+        if self.armed:
+            self.said += text or ""
+
+    def anve_done(self):                    # her turn is over: the speaker listens again
+        if self.armed and self.said.rstrip().endswith(("?", "？")):
+            self.armed, self.active = False, True
+        self.said = ""
+
+    def person_starts(self) -> bool:        # the first words of a request: does it answer her?
+        answered, self.active = self.active, False
+        return answered
+
+    def idle(self):                         # the talk is over
+        self.__init__()
+
+
 def _clause(t: str, ctx: dict) -> dict | None:
-    if ctx.get("offered") and not (re.search(_MUSIC_WORDS, t) or re.search(r"\b(youtube|yt|you tube)\b", t)):
+    plain_music = (re.search(_MUSIC_WORDS, t) or re.search(r"\b(youtube|yt|you tube)\b", t)) and \
+        not re.search(r"\b(podcasts?|episodes?)\b", t) and not _STOP & set(_words(t))
+    if ctx.get("offered") and not plain_music:
         # The ANVE Box cloud said ANVE has just offered to play something ("Aapka podcast ready hai.
         # Sunaoon?"): the answer is hers, whatever its words or script ("haan, sunao", "nahi yaar, mat
         # sunao", "बाद में सुनाओ ना", "nahi, doosra wala", "ruko"), even with music turned down to listen,
-        # unless it plainly asks for music ("nahi, Kesariya gaana bajao").
+        # unless it plainly asks for music ("nahi, Kesariya gaana bajao"; not "gaana band karo").
         return None
     ws = _words(t)
     if not ws or len(ws) > 22:

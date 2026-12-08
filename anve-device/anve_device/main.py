@@ -139,8 +139,8 @@ class Device:
             if cfg["skills"]["enabled"] else None
         self.fillers = skills.Fillers() if cfg["thinking"]["mode"] == "voice" else None
         self.heard = ""                               # this request, as ANVE reports it
-        self.anve_offered = False                     # the cloud: ANVE asks whether or which to play
-        self.heard_offered = False                    # this request answers her: see _ctx
+        self.offers = nlu.OfferWatch()                # does the next request answer ANVE's offer to play?
+        self.heard_offered = False                    # this request does: see _ctx
         self.skill_done_for = ""
         self.drop_reply_until = 0.0                   # ANVE's own answer to a local skill
         self.thinking = self.tool_pending = False
@@ -453,6 +453,7 @@ class Device:
                         "rec": m.get("rec", 0)}
             s = self.srv["s"]
             if s == "listening" and self.srv["cloud"]:
+                self.offers.anve_done()               # her turn, if any, is over: did it ask?
                 self.heard, self.drop_reply_until = "", 0.0       # a new request begins
                 self.skill_done_for = ""
                 self.holding, self.held = False, []
@@ -465,7 +466,7 @@ class Device:
                 self.thinking = self.tool_pending = False
             elif s == "idle":
                 self.thinking = False                 # a pending tool keeps the fillers going
-                self.anve_offered = False
+                self.offers.idle()
                 if self.media and self.media.ducked:
                     asyncio.create_task(self._unduck_when_quiet())
             if m.get("rec"):
@@ -514,7 +515,7 @@ class Device:
             else:
                 if not self.heard:                    # a request's first words: had ANVE just offered?
                     # kept with them past the talk's end; the offer is answered once they speak
-                    self.heard_offered, self.anve_offered = self.anve_offered, False
+                    self.heard_offered = self.offers.person_starts()
                 self.heard += str(m.get("text") or "")
                 if self.media:
                     if not self.holding and (COMMAND_LIKE.match(self.heard)
@@ -526,9 +527,10 @@ class Device:
         elif t == "offer":
             # The ANVE Box cloud has asked ANVE to offer to play something at this box ("Aapka
             # podcast ready hai. Sunaoon?"): the answer that follows is hers (nlu, ctx "offered").
-            self.anve_offered = True
+            self.offers.offer()
         elif t == "transcript.out":
             log.debug("%s %s", t, m.get("text"))
+            self.offers.anve_said(str(m.get("text") or ""))
         elif t == "tool.call":
             log.info("tool call: %s", m.get("name"))
             if m.get("name") not in ("confirm_action", "cancel_action"):

@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from anve_device.nlu import understand  # noqa: E402
+from anve_device.nlu import OfferWatch, understand  # noqa: E402
 
 P = {"playing": True}                    # music is playing
 Z = {"paused": True}                     # music is paused
@@ -179,6 +179,7 @@ CASES = [
     ("Nahi, doosra wala", {"offered": True, "playing": True}, None),
     ("Ruko", {"offered": True, "playing": True}, None),
     ("Haan, koi gaana bajao", N, {"do": "radio", "station": "default"}),
+    ("Haan, gaana band karo aur podcast sunao", {"offered": True, "playing": True}, None),
     ("Nahi, doosra wala", P, {"do": "next"}),  # with nothing offered, as on his main
     ("बाद में सुनाओ ना", O, None),
     ("पुराना वाला सुनाओ ना", O, None),
@@ -234,8 +235,43 @@ CASES = [
 ]
 
 
+def offer_watch() -> list[str]:
+    """The cloud's offer, ANVE's turns and the person's requests, in the orders they come in."""
+    wrong = []
+
+    def expect(name, got, want):
+        if got != want:
+            wrong.append(f"WRONG  offer watch: {name}: got {got}, want {want}")
+
+    w = OfferWatch()
+    w.offer(); w.anve_said("Aapka podcast ready hai. "); w.anve_said("Sunaoon?"); w.anve_done()
+    expect("the answer to her question", w.person_starts(), True)
+    expect("and only that one", w.person_starts(), False)
+    w = OfferWatch()
+    w.offer(); w.anve_done()                     # the note went in before she spoke
+    expect("their own opening request", w.person_starts(), False)
+    w.anve_said("Main gaane nahi chala sakti. Aapka podcast ready hai, sunaoon?"); w.anve_done()
+    expect("then the answer to her question", w.person_starts(), True)
+    w = OfferWatch()
+    w.offer(); w.anve_said("Aapke teen podcasts hain."); w.anve_done()
+    expect("a turn that asks nothing", w.person_starts(), False)
+    w = OfferWatch()
+    w.offer(); w.anve_said("Sunaoon?"); w.anve_done(); w.anve_said("Aur ek baat."); w.anve_done()
+    expect("a second turn of hers before they answer", w.person_starts(), True)
+    w = OfferWatch()
+    w.offer(); w.anve_said("Sunaoon?"); w.anve_done(); w.idle()
+    expect("a talk that ended", w.person_starts(), False)
+    w = OfferWatch()
+    w.anve_said("Aur kuch?"); w.anve_done()
+    expect("a question with no offer", w.person_starts(), False)
+    return wrong
+
+
 def main():
     bad = 0
+    for line in offer_watch():
+        bad += 1
+        print(line)
     for text, ctx, want in CASES:
         got = understand(text, ctx)
         ok = got == want or (got and want and got.get("do") == want.get("do") == "volume"
