@@ -88,6 +88,8 @@ async def main():
     check("ready -> listening", states() == ["listening"])
     await t.on_event({"type": "heard", "text": "is my box "})
     await t.on_event({"type": "heard", "text": "online"})
+    await t.on_event({"type": "offer", "what": "podcast"})
+    check("offer -> passed on, so the answer is ANVE's", {"type": "offer", "what": "podcast"} in got)
     heard = "".join(m["text"] for m in got if m["type"] == "transcript.in")
     check("heard -> transcript.in, in pieces", heard == "is my box online")
     check("one request = one 'listening' (the text is not cleared half way)", states() == ["listening", "listening"])

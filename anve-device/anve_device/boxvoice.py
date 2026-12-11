@@ -306,4 +306,7 @@ class BoxVoice:
             await self._emit({"type": "tool.call", "name": "working"})
         elif t == "warning":
             log.info("a minute of this talk is left")
+        elif t == "offer":
+            # ANVE is about to offer to play something here ("Sunaoon?"): her answer is hers
+            await self._emit({"type": "offer", "what": str(ev.get("what") or "")})
         # "chat", "ended" (handled when run() returns) and unknown types: nothing to do

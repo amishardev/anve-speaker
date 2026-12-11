@@ -12,7 +12,10 @@ answers it). It works on meaning-carrying words, not sentence shapes, and it use
     ctx = {"playing": bool,   something is playing right now (or turned down to listen)
            "paused":  bool,   something is paused and can go on
            "last":    dict,   the last device action, e.g. {"do": "volume", "step": 0.1}
-           "age":     float}  seconds since that action
+           "age":     float,  seconds since that action
+           "offered": bool,   the ANVE Box cloud said ANVE asks whether or which to play ("Sunaoon?")
+           "asked":   bool,   ANVE asked something since the person's last request (any "?")
+           "episode": bool}   a podcast episode from the ANVE Box cloud is paused here (a talk pauses one)
 
     "awaaz kam karo", "it's too loud", "thoda aur", "gaana band karo", "ye nahi, agla
     lagao", "kaunsa gaana hai", "Arijit ke gaane bajao", "what's the volume"
@@ -47,6 +50,9 @@ _DEV = {
     "गया": "gaya", "रहा": "raha", "सुनाई": "sunai", "दे": "de", "मत": "mat", "अब": "ab", "इसे": "ise",
     "किसने": "kisne", "बनाया": "banaya", "तुम्हें": "tumhe", "तुम्हे": "tumhe", "आपको": "aapko", "तुमको": "tumko",
     "इसको": "isko", "पॉज़": "pause", "पॉज": "pause", "नेक्स्ट": "next", "हे": "hey", "ज़रा": "zara", "जरा": "zara",
+    "हाँ": "haan", "हां": "haan", "जी": "ji", "ठीक": "theek", "ज़रूर": "zaroor", "जरूर": "zaroor",
+    "बिल्कुल": "bilkul", "पॉडकास्ट": "podcast", "एपिसोड": "episode", "मेरा": "mera", "मेरी": "meri",
+    "मेरे": "mere", "हमारा": "hamara", "वाला": "wala", "वाली": "wali", "वो": "woh", "वह": "woh", "कल": "kal",
 }
 _FILL = {"please", "plz", "kindly", "just", "uh", "um", "hmm", "like", "yaar", "bhai", "na", "toh", "ji",
          "zara", "actually", "okay", "ok", "hey", "hi", "hello", "now", "abhi", "ab", "anve", "anvi", "anvay",
@@ -76,12 +82,34 @@ _RESUME = {"resume", "continue", "unpause", "chalu", "wapas", "chalao", "chala",
            "start", "shuru"}
 _PLAY_EN = r"(?:start playing|play|put on|listen to|i want to hear|i wanna hear)"
 _PLAY_HI = r"(?:bajao|baja do|baja|chalao|chala do|chala|lagao|laga do|laga|sunao|suna do|suna|play karo|play kar do|play kardo|play kar)"
+# "Sunaoon?" "Haan, sunao": words that answer ANVE are never a song's name, and "play it" points
+# at what ANVE just offered. Such a request is ANVE's (the ANVE Box cloud plays its podcasts).
+_YES = (r"(?:haa?n|ha|hanji|haanji|ji|jee|yes|yeah|yep|yup|sure|ok|okay|theek hai|thik hai|theek|thik|"
+        r"zaroor|zarur|bilkul|chalo|go ahead|of course)")
+_POINT = {"it", "ise", "isko", "use", "usko", "this", "that", "one", "ye", "yeh", "wo", "woh", "wahi", "vahi",
+          "wala", "wali", "wale"}
+# A podcast of the person's own, which ANVE made ("mera podcast", "kal wala episode", "budget wala
+# podcast", "podcast shuru se sunao", "the previous episode"): ANVE plays it. A show named without
+# any of these ("Lex Fridman ka podcast") is still searched here.
+_MINE = r"\b(?:my|mera|meri|mere|hamara|hamari|hamare|our|apna|apni|apne)\b"
+_REFER = {"purana", "purani", "purane", "pichla", "pichhla", "pichli", "pichhli", "pichle", "pichhle", "doosra",
+          "dusra", "doosri", "dusri", "other", "another", "previous", "earlier", "old", "older", "pehla", "pehle",
+          "next", "agla", "agli", "naya", "nayi", "new", "newest", "latest", "last", "kal", "aaj", "jo", "ek"}
+_OWN_EPISODE = rf"(?:(?:{'|'.join(sorted(_REFER | _POINT | {'the', 'a', 'ka', 'ki', 'ke'}))})\s+)*(?:podcasts?|episodes?)" \
+               r"(?:\s+(?:wala|wali|wale))?"
+_ONCE_MORE = (r"\b(?:shuru se|starting|from the (?:start|beginning|top)|from start|again|phir se|fir se|dobara|"
+              r"continue|start)\b")
+_NO_WORDS = {"no", "nope", "nah", "not", "don't", "dont", "nahi", "nahii", "nahin", "mat"}
+_MUSIC_WORDS = r"\b(?:gaana|gaane|gana|gane|song|songs|music|radio|jazz|lofi|classical|indie)\b"
 _GENERIC = {"", "music", "song", "songs", "something", "anything", "gaana", "gaane", "gana", "gane", "kuch",
             "koi", "some", "any", "a song", "some music", "kuch gaane", "koi gaana", "kuch bhi", "tunes"}
 
 
 def _clean(text: str) -> str:
     t = (text or "").lower().replace("’", "'")
+    # The danda ends a Hindi sentence, as a full stop does: the live model writes "रुको।", and a word
+    # looked up with it attached ("रुको।") is never found.
+    t = t.replace("॥", ".").replace("।", ".")
     t = re.sub(r"[ऀ-ॿ]+", lambda m: " " + _DEV.get(m.group(0), m.group(0)) + " ", t)
     t = re.sub(r"(\d)\s*%", r"\1 percent", t)
     t = re.sub(r"[^\w\s'.?!ऀ-ॿ-]", " ", t)
@@ -167,7 +195,14 @@ def _follow_up(ws: list, ctx: dict) -> dict | None:
     return None
 
 
-def _play(t: str) -> dict | None:
+def _play(t: str, ctx: dict | None = None) -> dict | None:
+    if (ctx or {}).get("asked") and re.fullmatch(
+            rf"(?:(?:{_YES}|{_PLAY_HI}|{_PLAY_EN}|na|please|abhi|now|do|de|it|ise|isko)\b[\s.?!]*)+", t):
+        return None    # a bare "sunao" just after ANVE asked something ("Kya main ise sunaoon?"): hers
+    offered = (ctx or {}).get("offered")   # handled in _clause; here only its music
+    if re.search(rf"\b(?:mat|nahi+n?|nahin|don'?t|do not)\s+(?:{_PLAY_HI}|{_PLAY_EN})"
+                 rf"(?:\s+(?:it|this|that|one|ise|isko|abhi|na|please|yaar|bhai|now))*[\s.?!]*$", t):
+        return None    # "mat sunao", "abhi mat chalao yaar", "don't play it": a no, never a play
     m = re.search(rf"\b{_PLAY_EN}\b(.*)$", t)
     q = None
     if m:
@@ -183,10 +218,26 @@ def _play(t: str) -> dict | None:
                        r"please|thoda|sa)\b", " ", q)
     if q is None:
         return None
+    if re.search(r"\b(podcasts?|episodes?)\b", q) and not re.search(r"\b(youtube|yt|you tube)\b", t):
+        own = re.sub(r"\s+", " ", re.sub(_ONCE_MORE, " ", q)).strip(" .?!")
+        if re.search(_MINE, q) or re.fullmatch(_OWN_EPISODE, own) or \
+                re.search(r"\b\w+ (?:wala|wali|wale) (?:podcasts?|episodes?)\b", t):
+            return None    # one ANVE made for the person (the ANVE Box cloud's podcasts): ANVE plays it
     q = re.sub(r"\b(on|in|from) (youtube|yt|you tube|the internet|web)\b", " ", q)
     q = re.sub(r"[.?!]", " ", q)
     q = re.sub(r"\b(please|for me|right now|now|yaar|na|zara|if you can|thanks|thank you)\s*$", " ", q)
     q = re.sub(r"\s+", " ", q).strip(" -'")
+    if re.search(_MUSIC_WORDS, t):  # "haan, koi gaana bajao": music, after a yes
+        q = re.sub(rf"^(?:{_YES}\b\s*)+", "", q).strip()
+    rest = re.sub(rf"\b{_YES}\b", " ", q).split()
+    if (q and not rest) or (rest and not re.search(_MUSIC_WORDS, t) and
+                            all(word in _POINT or word in _REFER or word in _NO_WORDS for word in rest)):
+        # "haan, sunao", "yes, play it", "haan, woh wala sunao", "nahi, purana wala sunao", "naya wala
+        # sunao": yes, no and "which one" words are an answer to ANVE, never a song's name. Not when the
+        # sentence names music: "purane gaane bajao" is a search for "purane", as on main.
+        return None
+    if offered:  # music, after turning ANVE's offer down: "nahi, arijit ke gaane bajao" searches "arijit"
+        q = re.sub(r"^(?:(?:no|nope|nah|nahi+n?|nahin)\b\s*)+", "", q).strip()
     if len(q) > 80 or re.search(r"\b(recording|meeting|voicemail|message|note|email|game)\b", q):
         return None
     if re.search(r"\bradio\b", q):
@@ -200,13 +251,58 @@ def _play(t: str) -> dict | None:
     return {"do": "youtube", "query": q}
 
 
+class OfferWatch:
+    """Whether the person's next request answers ANVE's offer to play something.
+
+    The ANVE Box cloud says when she is about to ask whether, or which, to play
+    ("offer"): with an episode's news, when play_podcast asks instead of playing,
+    and when she looks at their podcasts because they asked to play one. Any
+    question in her words between that and the person's next words ("Ek second,
+    dekhti hoon. ... Kaunsa sunaoon?", even transcribed late) makes their next
+    request hers; their next words use it up. If she has said something and they
+    speak with no question asked, the offer is over. A request the person makes
+    before she has said anything stays theirs, and the watch waits."""
+
+    def __init__(self):
+        self.armed = self.active = self.spoke = False
+        self.said = ""
+
+    def offer(self):                        # the cloud's {"type": "offer"}
+        self.armed, self.spoke, self.said = True, False, ""
+
+    def anve_said(self, text: str):         # a piece of her words (transcript.out)
+        if self.armed:
+            self.said += text or ""
+            self.spoke = self.spoke or bool(self.said.strip())
+            if "?" in self.said or "？" in self.said:
+                self.armed, self.active = False, True
+
+    def person_starts(self) -> bool:        # the first words of a request: does it answer her?
+        answered, self.active = self.active, False
+        if self.spoke:                      # she spoke since the offer and asked nothing
+            self.armed = False
+        return answered
+
+    def idle(self):                         # the talk is over
+        self.__init__()
+
+
 def _clause(t: str, ctx: dict) -> dict | None:
+    plain_music = (re.search(_MUSIC_WORDS, t) or re.search(r"\b(youtube|yt|you tube)\b", t)) and \
+        not re.search(r"\b(podcasts?|episodes?)\b", t) and not _STOP & set(_words(t))
+    if ctx.get("offered") and not plain_music:
+        # The ANVE Box cloud said ANVE has just offered to play something ("Aapka podcast ready hai.
+        # Sunaoon?"): the answer is hers, whatever its words or script ("haan, sunao", "nahi yaar, mat
+        # sunao", "बाद में सुनाओ ना", "nahi, doosra wala", "ruko"), even with music turned down to listen,
+        # unless it plainly asks for music ("nahi, Kesariya gaana bajao"; not "gaana band karo").
+        return None
     ws = _words(t)
     if not ws or len(ws) > 22:
         return None
     s = set(ws)
     core = [w for w in ws if w not in _FILL]
     playing, paused = bool(ctx.get("playing")), bool(ctx.get("paused"))
+    episode = bool(ctx.get("episode"))
     # "Who made you?": the owner asked (26 Nov 2026) that the speaker say who built it,
     # and only when someone asks. About the speaker itself ("you", "this", "ANVE"), not
     # "who made the Taj Mahal".
@@ -235,14 +331,23 @@ def _clause(t: str, ctx: dict) -> dict | None:
         return v
     if _NOT_OURS & s:
         return None
-    # stop / pause the music: only when there is music, and only a short order
-    if (playing or paused) and _STOP & s and len(core) <= 6:
-        other = [w for w in core if w not in _STOP and w not in _MUSIC and w not in ("up", "off", "kijiye", "bhi", "sab")]
+    # "pause hatao" (take the pause off) asks to go on, never to stop: paused music plays on here, and a
+    # paused episode is ANVE's to carry on ("podcast continue karo")
+    if re.search(r"\bpause (?:hatao|hata do|hata de|hata dijiye|hataiye|khatam karo|khatam kar do)\b", t):
+        return {"do": "resume"} if paused and not playing else None
+    # stop / pause the music: only when there is music, and only a short order. A podcast episode paused
+    # here counts: "Hey ANVE, stop" keeps it paused, here, and never reaches ANVE, who has no tool to
+    # pause it (on 8 Dec 2026 she once played it on instead). "Podcast band karo" too.
+    if (playing or paused or episode) and _STOP & s and len(core) <= 6:
+        other = [w for w in core if w not in _STOP and w not in _MUSIC and w not in ("up", "off", "kijiye", "bhi", "sab")
+                 and not (episode and w in ("podcast", "podcasts", "episode", "episodes"))]
         if "bas" in s and not ({"karo", "kar", "band", "ho", "gaya"} & s or len(core) == 1):
             other.append("bas")                               # "bas" is also just "only"
         if not other and playing:
             return {"do": "pause"}
-        if not other and paused and not playing:
+        if not other and (paused or episode and not ctx.get("asked")) and not playing:
+            # (an episode paused here, but ANVE has just asked something: "Kaunsi meeting?" "Ruko."
+            # answers her, and the episode stays paused anyway)
             return {"do": "pause"}
     if re.search(r"\bturn (it |the music |this )?off\b|\bswitch (it |the music )?off\b", t) and playing:
         return {"do": "pause"}
@@ -252,7 +357,7 @@ def _clause(t: str, ctx: dict) -> dict | None:
     if paused and not playing and len(core) <= 4 and _RESUME & s and \
             not [w for w in core if w not in _RESUME and w not in _MUSIC and w not in ("again", "phir", "se", "back", "karo")]:
         return {"do": "resume"}
-    return _play(t)
+    return _play(t, ctx)
 
 
 def understand(text: str, ctx: dict | None = None) -> dict | None:

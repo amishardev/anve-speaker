@@ -42,6 +42,11 @@ CASES = [
     ("Open the leave application document.", None),
     ("What does our leave policy say?", None),
     ("Set a timer for five minutes.", None),
+    # a podcast ANVE made for the person is ANVE's to play (the ANVE Box cloud's podcasts)
+    ("Play my podcast", None),
+    ("play the latest podcast", None),
+    ("Podcast continue karo", None),
+    ("play joe rogan podcast on youtube", ("youtube", "joe rogan podcast")),
 ]
 
 
