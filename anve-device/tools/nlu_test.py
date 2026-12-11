@@ -121,6 +121,12 @@ CASES = [
     ("बस।", E, {"do": "pause"}),
     ("गाना बंद करो।", P, {"do": "pause"}),
     ("podcast band karo", P, None),           # music on and no episode paused: as before
+    # "pause hatao" (take the pause off) goes on: paused music here, a paused episode at ANVE
+    ("pause hatao", Z, {"do": "resume"}),
+    ("pause hata do na", Z, {"do": "resume"}),
+    ("pause hatao", E, None),
+    ("podcast ka pause hata dijiye", E, None),
+    ("pause karo", E, {"do": "pause"}),
     ("stop recording", P, None),
     ("stop the timer", P, None),
     ("band karo ye meeting", P, None),

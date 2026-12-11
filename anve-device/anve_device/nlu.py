@@ -331,6 +331,10 @@ def _clause(t: str, ctx: dict) -> dict | None:
         return v
     if _NOT_OURS & s:
         return None
+    # "pause hatao" (take the pause off) asks to go on, never to stop: paused music plays on here, and a
+    # paused episode is ANVE's to carry on ("podcast continue karo")
+    if re.search(r"\bpause (?:hatao|hata do|hata de|hata dijiye|hataiye|khatam karo|khatam kar do)\b", t):
+        return {"do": "resume"} if paused and not playing else None
     # stop / pause the music: only when there is music, and only a short order. A podcast episode paused
     # here counts: "Hey ANVE, stop" keeps it paused, here, and never reaches ANVE, who has no tool to
     # pause it (on 8 Dec 2026 she once played it on instead). "Podcast band karo" too.
