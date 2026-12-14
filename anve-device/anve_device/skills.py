@@ -22,6 +22,7 @@ import json
 import logging
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import time
@@ -173,6 +174,8 @@ def parse(text: str) -> dict | None:
     if m and t.split()[0] in ("play", "put", "start", "listen"):
         q, where = (m.group(1) or "").strip(), (m.group(2) or "")
         q = re.sub(r"^(some|the|a|any) ", "", q)
+        if not where and re.fullmatch(r"(?:(?:my|our|that|this|the|latest|last|new|newest)\s+)*podcasts?", q):
+            return None    # one ANVE made for the person (the ANVE Box cloud's podcasts): ANVE plays it
         generic = re.fullmatch(r"(music|songs?|something|anything|radio|a song|some music|tunes)?", q)
         kind = next((k for k in RADIO if k != "default" and re.fullmatch(rf"{k}( music| radio| songs)?", q)), None)
         if where == "radio" or (generic and where not in ("youtube", "yt", "you tube")) or \
@@ -575,6 +578,89 @@ class Radio:
                 pass
 
 
+class Episode:
+    """A podcast episode from the ANVE Box cloud (its podcasts, P2: `play` with a link).
+
+    ffmpeg streams it from the cloud's short-lived link, from where its person stopped, and
+    pw-play sends it to the sink, as the radio is played. Its place is counted here as it
+    plays, so a stop says where it was: on_stopped(podcast, seconds in, why) tells the box
+    link, and the cloud keeps the place for "podcast continue karo". A talk or a stop word
+    pauses it; it isn't ducked under ANVE's voice, as two people talking at once would be."""
+
+    def __init__(self):
+        self.proc = None
+        self.podcast = self.title = self.url = ""
+        self.start_s = self.began = 0.0
+        self.on_stopped = None                     # set by the box's body (boxbody.py)
+        self.paused = None                         # (link, place, id, title): "continue" plays it on
+        self._watcher = None
+
+    @property
+    def playing(self) -> bool:
+        return self.proc is not None and self.proc.returncode is None
+
+    def position(self) -> float:
+        return self.start_s + (time.monotonic() - self.began if self.playing else 0.0)
+
+    async def start(self, url: str, start: float, podcast: str, title: str = "", volume: float = 0.6):
+        await self.stop("stopped")
+        self.paused = None
+        self.url, self.podcast, self.title, self.start_s = url, podcast, title, max(0.0, float(start))
+        self.began = time.monotonic()
+        # state.restore-props false: WirePlumber otherwise gives the stream the volume it last
+        # remembered for music (on the virtual speaker on 7 Dec 2026, the ducked radio's 0.13
+        # instead of 0.45), and the episode is all but silent.
+        self.proc = proc = await asyncio.create_subprocess_shell(
+            f"ffmpeg -nostdin -loglevel error -reconnect 1 -ss {self.start_s:.1f} -i {shlex.quote(url)} "
+            f"-vn -f s16le -ar 48000 -ac 2 - | pw-play --raw --target {SINK} --rate 48000 "
+            f"--channels 2 --format s16 --volume {max(0.0, min(1.0, volume)):.2f} "
+            "-P '{\"node.name\":\"anve-episode\",\"node.dont-reconnect\":true,\"state.restore-props\":false}' -",
+            stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+            start_new_session=True)
+        self._watcher = asyncio.create_task(self._watch(proc))
+
+    async def _watch(self, proc):
+        """It played to its end, or couldn't be fetched: said, unless it was stopped here."""
+        code = await proc.wait()
+        if self.proc is proc:
+            position = self.start_s + (time.monotonic() - self.began)
+            self.proc, self.paused = None, None
+            self._said(position, "ended" if code == 0 else "failed")
+
+    async def stop(self, why: str = "stopped"):
+        """Stopped here: "paused" (a stop word, a talk) or "stopped" (the cloud, other music)."""
+        p = self.proc
+        if p is None or p.returncode is not None:
+            self.proc = None
+            if why == "stopped":
+                self.paused = None                 # other music took over: "continue" isn't for it
+            return
+        position = self.position()
+        self.proc = None
+        try:
+            os.killpg(p.pid, 15)
+        except ProcessLookupError:
+            pass
+        self.paused = (self.url, position, self.podcast, self.title) if why == "paused" else None
+        self._said(position, why)
+
+    async def resume(self, volume: float = 0.6) -> bool:
+        """"Continue", said to the speaker itself: the episode paused here plays on from its
+        place, while its link lasts (four hours); after that, ANVE is asked."""
+        if self.paused is None or self.playing:
+            return False
+        url, place, podcast, title = self.paused
+        await self.start(url, place, podcast, title, volume)
+        return True
+
+    def _said(self, position: float, why: str):
+        if self.on_stopped is not None and self.podcast:
+            try:
+                self.on_stopped(self.podcast, round(position, 1), why)
+            except Exception:                                # noqa: BLE001
+                log.exception("where the episode stopped could not be told")
+
+
 # Music while someone talks to the speaker: quieter, and muffled as if it were playing in
 # the next room (a low-pass filter at 500 Hz). The muffling takes the singer's voice and
 # the bright part of the music out of the room, which is what the microphone and the
@@ -623,6 +709,7 @@ class Media:
 
     def __init__(self, duck: float = 0.3, muffle: bool = True, music_max: float = 0.0):
         self.browser, self.radio = Browser(), Radio()
+        self.episode = Episode()                       # a podcast from the ANVE Box cloud (boxbody.py)
         # Music is never played louder than the speaker at `music_max` of its volume
         # (0 = no limit), whatever the speaker volume is set to; ANVE's own voice is not
         # limited. Why: this loudspeaker stands so close to the microphone that above
@@ -643,8 +730,9 @@ class Media:
         self.cap = min(1.0, self.music_max / max(volume, 0.05)) if self.music_max else 1.0
 
     async def recap(self):
-        """Put the limit on whatever plays now (a next video is a new player)."""
-        if self.cap < 1.0 and self.playing and not self.ducked:
+        """Put the limit on whatever plays now (a next video is a new player). An episode
+        gets the limit when it starts."""
+        if self.cap < 1.0 and (self.radio.playing or self.browser.playing) and not self.ducked:
             await self._scale(1.0, "radio" if self.radio.playing else "browser")
 
     async def _scale(self, k: float, which: str):
@@ -665,7 +753,16 @@ class Media:
 
     @property
     def playing(self) -> bool:
-        return self.browser.playing or self.radio.playing
+        return self.browser.playing or self.radio.playing or self.episode.playing
+
+    async def play_episode(self, url: str, start: float, podcast: str, title: str = ""):
+        """A podcast from the ANVE Box cloud: other music stops, and it plays within the
+        music's limit, as loud as the radio would."""
+        await self.radio.stop()
+        if self.browser.playing:
+            await self.browser.pause()
+        self.ducked = False
+        await self.episode.start(url, start, podcast, title, volume=0.6 * self.cap)
 
     async def refresh(self):
         """Ask the browser whether something is really playing: the person may have
@@ -698,6 +795,9 @@ class Media:
 
     def now(self) -> dict | None:
         """What is playing (or paused), for the phone app. None when nothing is."""
+        if self.episode.playing:
+            return {"source": "podcast", "title": self.episode.title, "paused": False, "ducked": False,
+                    "position": int(self.episode.position())}
         if self.radio.playing:
             return {"source": "radio", "title": self.radio.name, "paused": False,
                     "ducked": bool(self.ducked)}
@@ -710,13 +810,18 @@ class Media:
                 "art": f"https://i.ytimg.com/vi/{m.group(1)}/mqdefault.jpg" if m else ""}
 
     async def pause(self):
+        await self.episode.stop("paused")
         await self.radio.stop()
         if self.browser.playing:
             await self.browser.pause()
 
     async def duck(self):
         """Someone is talking to the assistant: turn the music DOWN (not off) while it
-        listens and answers, the way a Google Home or an Echo does."""
+        listens and answers, the way a Google Home or an Echo does. A podcast pauses
+        instead, where it is: "podcast continue karo" brings it back."""
+        if self.episode.playing:
+            await self.episode.stop("paused")
+            return
         if self.playing and not self.ducked:
             self.ducked = "radio" if self.radio.playing else "browser"
             await self._scale(self.duck_level, self.ducked)
@@ -729,6 +834,8 @@ class Media:
     async def run(self, intent: dict) -> str:
         """Do it. Returns one short sentence to say, or '' to stay silent."""
         do = intent["do"]
+        if do in ("youtube", "radio"):
+            await self.episode.stop("stopped")         # other music takes over from a podcast
         if do == "youtube":
             await self.radio.stop()
             self.last_query, self.restarted_for = intent["query"], ""
@@ -751,6 +858,8 @@ class Media:
             await self.unduck()
             if self.playing:
                 return ""
+            if await self.episode.resume(volume=0.6 * self.cap):
+                return ""                          # a podcast paused here plays on from its place
             if await self.browser.resume():
                 return ""
             return "Nothing is paused."            # never start something nobody asked for
@@ -766,5 +875,6 @@ class Media:
         return ""
 
     async def close(self):
+        await self.episode.stop("stopped")
         await self.radio.stop()
         await self.browser.close()

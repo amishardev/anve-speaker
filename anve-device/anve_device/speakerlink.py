@@ -16,6 +16,8 @@ One JSON object a line, both ways:
     speaker -> box link
         {"type": "report", "activity": "idle", "volume": 70, "muted": false}
         {"type": "event", "name": "button.long" | "wake"}
+        {"type": "event", "name": "play.stopped", "podcast": "<id>", "position": 754.2, "why": "paused"}
+            (a podcast episode from `play` with a link stopped: where, and why)
         {"type": "tools", "tools": [MCP tool descriptions], "answers": {"name": "words {arg}"}}
 
 Never sent on it: sound, what was said, keys. The address may also be "tcp:127.0.0.1:PORT",

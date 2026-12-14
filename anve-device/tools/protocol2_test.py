@@ -116,8 +116,9 @@ async def box_link_side():
     link.start()
     await wait(lambda: cloud.hellos)
     h = cloud.hellos[0] if cloud.hellos else {}
-    check("the hello says protocol 2 and lists the commands", h.get("protocol") == 2
-          and h.get("capabilities") == ["button", "light", "listen", "play", "record", "stop"], str(h.get("capabilities")))
+    check("the hello says protocol 2 and lists the commands, with play.link (podcasts)", h.get("protocol") == 2
+          and h.get("capabilities") == ["button", "light", "listen", "play", "play.link", "record", "stop"],
+          str(h.get("capabilities")))
     r = await cloud.command("listen", {"opening": "t" * 32, "chime": "notice", "light": "notice"})
     check("with no speaker connected, a command answers busy", r and r.get("ok") is False and r.get("error") == "busy", str(r))
 
@@ -162,6 +163,23 @@ async def box_link_side():
     speaker.send({"type": "report", "activity": "idle", "muted": False, "volume": 300})
     await wait(lambda: agent.doing.get("muted") is False)
     check("odd values are kept in range", agent.doing.get("volume") == 100)
+
+    print("a podcast episode from a link (the ANVE Box cloud's podcasts, P2)")
+    episode = {"url": "https://box.anveai.com/box/v1/podcasts/" + "a" * 32 + "/audio?t=x-y_z", "start": 12.5,
+               "channel": "music", "podcast": "a" * 32, "title": "Sprint 14 ki baat"}
+    r = await cloud.command("play", episode)
+    cmd = await wait(lambda: next((m for m in got if m.get("type") == "command" and m.get("name") == "play"
+                                   and "url" in m.get("args", {})), None))
+    check("play with a link to an episode is passed on to the speaker", r.get("ok") is True and cmd
+          and cmd["args"] == episode, f"{r} {cmd}")
+    for bad in ({**episode, "url": "file:///etc/passwd"}, {**episode, "url": "https://x/a b"},
+                {**episode, "url": "https://x/$(reboot)"}, {**episode, "start": -1}, {**episode, "podcast": ""}):
+        r = await cloud.command("play", bad)
+        check(f"a link play that isn't safe or whole is refused ({str(bad)[:40]}...)", r.get("error") == "bad_args")
+    speaker.send({"type": "event", "name": "play.stopped", "podcast": "a" * 32, "position": 30.25, "why": "paused"})
+    ev = await wait(lambda: last(cloud, "event", "play.stopped"))
+    check("where the speaker stopped an episode, and why, reaches the cloud", ev and ev.get("podcast") == "a" * 32
+          and ev.get("position") == 30.2 and ev.get("why") == "paused", str(ev))
 
     print("events")
     speaker.send({"type": "event", "name": "button.long"})
