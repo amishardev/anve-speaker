@@ -135,6 +135,43 @@ async def main():
           found == 1 and FakeRecording.made[-1].stopped and not (root2 / "empty").exists())
     ok, free, need = meetings.room_for(root2, "ogg")
     check("room on the card is measured in MB", isinstance(free, int) and need > 40)
+
+    # An order in the same breath as the wake word, and time for someone who waits for the
+    # tick (14 Dec 2026: a meeting on the owner's speaker could not be stopped by voice).
+    called = meetings.called
+    check("in a meeting: no wake word, no order", not called({"wake": False, "model": 0.2}, 0.9))
+    check("a wake is a call", called({"wake": True, "model": 0.1}, 0.9) and called({"wake": True}, None))
+    check('"Hey, stop recording": the stop word is the order, so the model\'s verdict stands',
+          called({"wake": False, "barge": True, "model": 1.0}, 0.9))
+    check("while the model only watches, its verdict calls nobody", not called({"wake": False, "model": 1.0}, None))
+    check("under its limit, or with no model, the other rules alone decide",
+          not called({"wake": False, "model": 0.89}, 0.9) and not called({"wake": False}, 0.9))
+
+    rec2 = meetings.MeetingRecorder("https://cloud.example", None, Path(tempfile.mkdtemp()), meeting="m2", piece_s=60.0,
+                                    recording_factory=FakeRecording, encoder=slow_wav)
+    fake2 = FakeRecording.made[-1]
+    run2 = asyncio.create_task(rec2.run())
+    for i in range(300):                                   # 12 s of the room; the last 10 s are kept
+        rec2.feed(frame(i))
+
+    def clip_of(command) -> tuple[int, int, int]:
+        at_ms, clip = command
+        with wave.open(io.BytesIO(clip)) as w:
+            pcm = w.readframes(w.getnframes())
+        return at_ms, int.from_bytes(pcm[:2], "little", signed=True), len(pcm) // (FRAME_N * 2)
+
+    await rec2.command(100 * FRAME_N, 250 * FRAME_N)      # the clip began at 4 s; 3 s after the tick is 10 s
+    check("an order from the start of the wake word's clip until 3 s after the tick (frames 100..249)",
+          clip_of(fake2.commands[-1]) == (4000, 100, 150))
+    await rec2.command(60 * FRAME_N, 400 * FRAME_N)
+    check("... but never more than 9 s (frames 60..284)", clip_of(fake2.commands[-1]) == (2400, 60, 225))
+    await rec2.command(200 * FRAME_N)
+    check("with no later end, the 3 s after the wake word, as before (frames 200..274)",
+          clip_of(fake2.commands[-1]) == (8000, 200, 75))
+    await rec2.command(200 * FRAME_N, 210 * FRAME_N)
+    check("an end sooner than 3 s still gives the 3 s", clip_of(fake2.commands[-1]) == (8000, 200, 75))
+    await rec2.stop()
+    await run2
     print("ALL OK" if not bad else f"{len(bad)} WRONG")
     return 1 if bad else 0
 
