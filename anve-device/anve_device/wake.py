@@ -107,9 +107,26 @@ class SileroVAD:
     Why not level alone: in the room this device was built in, a steady non-speech sound
     at about -25 dBFS kept a level detector "in speech" for seconds at a time, and
     Whisper then invented "Hey, hey, hey". Silero scored that sound 0.00 and the owner's
-    voice about 0.8."""
+    voice about 0.8.
+
+    The state it carries is cleared after every second in which nothing sounded like
+    speech, and settled again on the last half second of that quiet. Why: left alone, the
+    state drifts on steady room noise and the detector goes dull. Measured on 14 Dec 2026
+    on a box in a quiet room (noise suppression on, so the quiet is very even): a "Hey
+    ANVE" that a fresh detector scored 0.93, 17 frames of speech, scored 0.64 after one
+    quiet minute and 0.55, 1 to 3 frames, after five. The segmenter needs two speech
+    frames in a row, so the first phrase after a quiet spell was often never decoded at
+    all, and the request after a wake was not taken for a start (turn.py waited out its
+    4 s and passed on the last 0.8 s only). Cleared so, the same phrases scored 0.92 to
+    0.96 after an hour of quiet, also when the clearing came in the very window before
+    the phrase, and the room's noise still scored 0.00. The settling is for the first
+    window after a clearing: on plain noise it scored up to 0.24, enough to open the
+    uplink's gate (dsp.Agc); after half a second of the room it scores as before."""
 
     WINDOW, CONTEXT = 512, 64
+    HINT = 0.3               # a window scoring this or more "sounded like speech"
+    QUIET_WINDOWS = 31       # about a second (32 ms each) with none: clear the state
+    SETTLE_WINDOWS = 16      # ... and settle it on the last half second again
 
     def __init__(self):
         from faster_whisper.vad import get_vad_model
@@ -117,11 +134,23 @@ class SileroVAD:
         self.reset()
 
     def reset(self):
+        self._clear()
+        self.pending = np.zeros(0, dtype=np.float32)
+        self.prob = 0.0
+        self.quiet_n = 0
+        self.recent = deque(maxlen=self.SETTLE_WINDOWS)
+
+    def _clear(self):
         self.h = np.zeros((1, 1, 128), dtype=np.float32)
         self.c = np.zeros((1, 1, 128), dtype=np.float32)
         self.ctx = np.zeros(self.CONTEXT, dtype=np.float32)
-        self.pending = np.zeros(0, dtype=np.float32)
-        self.prob = 0.0
+
+    def _score(self, win: np.ndarray) -> float:
+        inp = np.concatenate([self.ctx, win])[None, :]
+        out, self.h, self.c = self.session.run(
+            None, {"input": inp, "h": self.h, "c": self.c})
+        self.ctx = win[-self.CONTEXT:]
+        return float(np.asarray(out).reshape(-1)[0])
 
     def feed(self, pcm16: bytes) -> float:
         """The highest speech probability among the windows this frame completed (the
@@ -131,12 +160,16 @@ class SileroVAD:
         best = None
         while self.pending.size >= self.WINDOW:
             win, self.pending = self.pending[:self.WINDOW], self.pending[self.WINDOW:]
-            inp = np.concatenate([self.ctx, win])[None, :]
-            out, self.h, self.c = self.session.run(
-                None, {"input": inp, "h": self.h, "c": self.c})
-            self.ctx = win[-self.CONTEXT:]
-            p = float(np.asarray(out).reshape(-1)[0])
+            p = self._score(win)
             best = p if best is None else max(best, p)
+            self.recent.append(win)
+            self.quiet_n = 0 if p >= self.HINT else self.quiet_n + 1
+            if self.quiet_n >= self.QUIET_WINDOWS:
+                # a quiet second: start afresh, on the room as it sounds now
+                self.quiet_n = 0
+                self._clear()
+                for old in self.recent:
+                    self._score(old)
         if best is not None:
             self.prob = best
         return self.prob
