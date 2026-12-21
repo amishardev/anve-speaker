@@ -928,12 +928,17 @@ class Device:
         self.stats["spot_ms"].append(d["ms"])
         if self.meeting:
             # Recording a meeting: the speaker does not join the conversation. The wake
-            # word only means "the next 3 s may be an order for the recording". Nothing
+            # word only means "what follows may be an order for the recording". Nothing
             # of a meeting is ever kept by the wake diagnostics.
+            from . import meetings
             now = time.monotonic()
-            if d["wake"] and start != self.last_wake_start and now - self.wake_t > 4.0:
+            limit = self.spotter.head_limit if self.spotter.head_live else None
+            if meetings.called(d, limit) and start != self.last_wake_start and now - self.wake_t > 4.0:
                 self.last_wake_start, self.wake_t = start, now
-                asyncio.create_task(self._meeting_command(start + int(d["end_s"] * RATE)))
+                # Heard: a soft tick. There is no listening chime in a meeting, and someone
+                # who waits for one would use up the time their order has.
+                self.playback.play(tone((1568.0,), ring=0.16, gain=0.10))
+                asyncio.create_task(self._meeting_command(start))
             return
         if self._diagnosing():
             self._diag_keep(pcm, d, anywhere)
@@ -1146,11 +1151,15 @@ class Device:
         return ""
 
     async def _meeting_command(self, at_index: int):
-        """The wake word was heard during a meeting: let the cloud read the next 3 s."""
+        """The wake word was heard during a meeting, in the clip that began at `at_index`:
+        let the cloud read from there (the order may be in the same breath as the phrase)
+        until 3 s from now (for someone who waited for the tick)."""
+        from . import meetings
         rec = self.meeting
         if not rec:
             return
-        answer = await rec.command(at_index - self.meeting_origin)
+        until = self.index + int(meetings.COMMAND_S * RATE)
+        answer = await rec.command(at_index - self.meeting_origin, until - self.meeting_origin)
         log.info("after the wake word in a meeting: %s", answer)
         if answer == "mark":
             self.playback.play(tone((1318.5, 1568.0), each=0.07, gain=0.12))

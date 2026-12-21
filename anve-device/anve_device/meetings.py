@@ -37,12 +37,33 @@ log = logging.getLogger("anve.meetings")
 RATE = 16000
 PIECE_S = 55                       # seconds a piece, as the cloud expects (D95)
 COMMAND_S = 3.0                    # seconds after the wake word sent as a command clip (D96)
+COMMAND_MAX_S = 9.0                # ... at most, with the phrase and an order in the same breath (the tail holds 10 s)
 LONGEST_S = 3 * 3600               # the cloud's limit for one meeting
 MB_AN_HOUR = {"ogg": 11, "wav": 116}
 #: `ended` reasons after which the cloud will never take what is left: it is deleted here
 #: ("the meeting had already ended", "not a meeting this box started")
 NEVER = ("ended", "unknown_meeting")
 KEEP_DAYS = 7                      # pieces the cloud keeps refusing are not kept longer
+
+
+def called(d: dict, model_limit: float | None) -> bool:
+    """During a meeting, for one clip the spotter has judged (`d`, wake.Spotter.detect):
+    does it call the speaker, so that what was said may be an order for the recording?
+
+    More than a wake outside a meeting (14 Dec 2026: a meeting on the owner's speaker could
+    not be stopped by voice, and its journal showed no wake in five minutes). "Hey ANVE,
+    stop recording" in one breath is often written "Hey, stop recording", and detect()
+    then leaves the stop word to the music ("ANVE stop" is no wake). In a meeting that
+    stop word IS the order, so the trained model's verdict on the clip stands
+    (`model_limit`: its limit, or None while it only watches). Measured with the owner's
+    phrase and a spoken order: such a clip woke 2 or 3 times in 5.
+
+    The order itself is read by the cloud, from the START of the clip (see
+    MeetingRecorder.command): it may be in the same breath as the phrase, and a wake by
+    the model says only "the phrase ends where the clip ends". The phrase going along
+    does no harm: the cloud's recogniser writes it "Can we", "Henry", "Hey Anvi"."""
+    model = d.get("model")
+    return bool(d.get("wake")) or (model_limit is not None and model is not None and model >= model_limit)
 
 
 def clear(folder: Path):
@@ -152,12 +173,15 @@ class MeetingRecorder:
         self.rec.mark(at)
         return at
 
-    async def command(self, at_sample: int) -> str:
-        """The 3 s after the wake word (heard at `at_sample` of the meeting) go to the
-        cloud to be understood: "mark", "stop", "nothing" or "unsent"."""
+    async def command(self, at_sample: int, until_sample: int | None = None) -> str:
+        """What was said from `at_sample` of the meeting goes to the cloud to be
+        understood: "mark", "stop", "nothing" or "unsent". The 3 s from there (the wake
+        word's end, D96), or up to `until_sample` when that is later: from the start of
+        the wake word's clip to 3 s after the tick, COMMAND_MAX_S at most."""
         at_sample = max(0, min(at_sample, self.samples))
-        want = at_sample + int(COMMAND_S * RATE)
-        for _ in range(100):                               # until those 3 s have been heard
+        want = max(at_sample + int(COMMAND_S * RATE), until_sample or 0)
+        want = min(want, at_sample + int(COMMAND_MAX_S * RATE))
+        for _ in range(int((COMMAND_MAX_S + 2.0) / 0.05)):   # until that much has been heard
             if self.samples >= want or self.stopped:
                 break
             await asyncio.sleep(0.05)
