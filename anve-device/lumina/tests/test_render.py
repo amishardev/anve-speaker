@@ -322,5 +322,20 @@ class SettingsFile(unittest.TestCase):
         self.assertIn("not available", problem)
 
 
+class WorkingLayerDrawn(unittest.TestCase):
+    """ANVE Box K7 (D259): a soft segment goes slowly round over the listening glow."""
+
+    def test_the_layer_adds_a_moving_light_over_listening(self):
+        plain, _ = frames("LISTENING", 2.0)
+        working, _ = frames("LISTENING", 2.0, view={"working": True})
+        self.assertNotEqual([f for f, _ in plain], [f for f, _ in working])
+        # It moves: the brightest LED isn't in the same place two seconds apart.
+        first = max(range(len(working[0][0])), key=lambda i: sum(working[0][0][i]))
+        last = max(range(len(working[-1][0])), key=lambda i: sum(working[-1][0][i]))
+        self.assertNotEqual(first, last)
+        for frame, _ in working:
+            self.assertTrue(all(0.0 <= value <= 1.0 for pixel in frame for value in pixel))
+
+
 if __name__ == "__main__":
     unittest.main()

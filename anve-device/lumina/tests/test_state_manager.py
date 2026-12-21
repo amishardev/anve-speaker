@@ -353,5 +353,25 @@ class Demo(unittest.TestCase):
         self.assertEqual(m.visual(), "READY")
 
 
+class WorkingLayer(unittest.TestCase):
+    """ANVE Box K7 (D259): a long job being made is a layer over the look, never a look of its own."""
+
+    def test_a_job_shows_over_listening_and_ready_but_not_over_a_fault(self):
+        m, _ = manager()
+        m.snapshot({"connection": "connected", "setup": "complete", "voice": "listening", "job": "working"})
+        self.assertEqual(m.visual(), "LISTENING")  # the look stays the listening glow
+        self.assertTrue(m.view()["working"])
+        m.snapshot({"connection": "connected", "setup": "complete", "voice": "idle", "job": "working"})
+        self.assertTrue(m.view()["working"])  # ready, between turns
+        m.snapshot({"connection": "connected", "setup": "complete", "fault": "error", "job": "working"})
+        self.assertFalse(m.view()["working"])  # a fault shows alone
+        m.snapshot({"connection": "connected", "setup": "complete", "fault": "none", "job": "idle"})
+        self.assertFalse(m.view()["working"])
+
+    def test_only_its_two_values_are_taken(self):
+        m, _ = manager()
+        self.assertFalse(m.snapshot({"job": "busy"}))
+
+
 if __name__ == "__main__":
     unittest.main()

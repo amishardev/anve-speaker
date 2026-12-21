@@ -17,6 +17,7 @@ import math
 
 from .effects.gradients import blank, layer, scale, to_hex
 from .effects.pulse import blink
+from .effects.scanning import comet
 from .effects.transitions import crossfade
 from .states import RENDERERS, SLOW, VARIANTS, Ctx, Levels
 
@@ -95,6 +96,12 @@ class Compositor:
                 self._from = None
             else:
                 frame = crossfade(self._from, frame, k)
+        if view.get("working"):
+            # ANVE Box K7 (D259): one of the person's long jobs is being made: a soft segment goes slowly
+            # round over whatever shows (the listening glow in a talk), so the room sees she's still at it.
+            seg = comet(self.n, now, self.colours["tool"], speed=max(2.0, self.n / 6.0), tail=max(3, self.n // 6),
+                        k=0.55)
+            frame = layer(frame, seg)
         level = view.get("pattern")
         if level is not None:
             # a blink the box's cloud asked for: the whole strip in the "wake" colour at that

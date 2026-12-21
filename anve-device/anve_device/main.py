@@ -146,6 +146,7 @@ class Device:
         self.skill_done_for = ""
         self.drop_reply_until = 0.0                   # ANVE's own answer to a local skill
         self.thinking = self.tool_pending = False
+        self.job_running = False                      # one of the person's long jobs is being made (the light)
         self.last_filler = 0.0
         self._think_task = None
         self.chimed_at = 0.0                          # when the listening chime last played
@@ -469,6 +470,8 @@ class Device:
                 self.thinking = self.tool_pending = False
             elif s == "idle":
                 self.thinking = False                 # a pending tool keeps the fillers going
+                if not self.srv["cloud"]:
+                    self.job_running = False          # the talk is over: its working layer goes with it
                 self.offers.idle()
                 self.anve_asked = False
                 if self.media and self.media.ducked:
@@ -529,6 +532,8 @@ class Device:
                         self.playback.flush()         # cut a "Sorry" that already started
                         self.reply_until = 0.0
                     asyncio.create_task(self._maybe_skill())
+        elif t == "job":
+            self.job_running = m.get("running") is True   # ANVE Box K7: the light's working layer
         elif t == "offer":
             # The ANVE Box cloud has asked ANVE to offer to play something at this box ("Aapka
             # podcast ready hai. Sunaoon?"): the answer that follows is hers (nlu, ctx "offered").

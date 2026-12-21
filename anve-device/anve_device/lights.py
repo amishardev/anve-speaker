@@ -94,6 +94,8 @@ class Lights:
         playing = d.media.now() if d.media else None
         if playing:
             st["media"] = "paused" if playing.get("paused") else "playing"
+        # ANVE Box K7: a long job of the person's is being made: a slow segment over what's showing
+        st["job"] = "working" if getattr(d, "job_running", False) else "idle"
         return st
 
     # ---------- the four calls the speaker makes ----------

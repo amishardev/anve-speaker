@@ -304,6 +304,10 @@ class BoxVoice:
         elif t == "working":
             # ANVE is busy with something that takes a while: the soft thinking pulse
             await self._emit({"type": "tool.call", "name": "working"})
+        elif t == "job":
+            # ANVE Box (K7, D259): one of the person's long jobs (a deck, a document, a screen) is being
+            # made, or no longer: the light's slow working layer over the listening glow
+            await self._emit({"type": "job", "running": ev.get("running") is True})
         elif t == "warning":
             log.info("a minute of this talk is left")
         elif t == "offer":

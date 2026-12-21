@@ -36,10 +36,16 @@ DIMS = {
     "speech": ("idle", "speaking"),
     "media": ("stopped", "playing", "paused"),
     "alarm": ("off", "ringing"),
+    "job": ("idle", "working"),    # a long job is being made for the person (ANVE Box K7): a layer, not a look
 }
 START = {"power": "on", "fault": "none", "setup": "unknown", "connection": "unknown",
          "microphone": "enabled", "voice": "idle", "processing": "none", "speech": "idle",
-         "media": "stopped", "alarm": "off"}
+         "media": "stopped", "alarm": "off", "job": "idle"}
+
+# The looks the working layer shows over (ANVE Box K7): a talk's listening glow, ready, speaking and the
+# busy looks. Never over a fault, setup, a disconnection, mute or shutting down.
+WORKING_OVER = ("LISTENING", "READY", "SPEAKING", "PROCESSING", "THINKING", "SEARCHING", "TOOL_EXECUTING",
+                "MUSIC_PLAYING", "MUSIC_PAUSED")
 
 # event name -> the dimensions it sets
 EVENTS = {
@@ -319,6 +325,8 @@ class StateManager:
                 "privacy": d["microphone"] == "muted" and self._visual not in ("MUTED", "ERROR", "SHUTTING_DOWN", "OFF"),
                 "media_under": d["media"] == "playing" and self._visual in ("PROCESSING", "THINKING", "SEARCHING", "TOOL_EXECUTING"),
                 "notice": now < self.notice_until,
+                # ANVE Box K7: over the listening glow, ready or speaking; never over a fault, setup or mute
+                "working": d["job"] == "working" and self._visual in WORKING_OVER,
             }
 
     # ---------- inside ----------
