@@ -24,6 +24,7 @@ model = "tiny.en"
 threads = 2              # 4 threads pulled the 5 V rail under the limit on the 3 A charger
 early_s = 1.3
 barge_in = true
+cut_in = false             # true: anybody may simply speak over ANVE (cutin.py); needs mic_clock_repair for the iBall 360Meet X
 
 # The light strip is drawn by LUMINA (see lumina/README.md); the speaker reports to it.
 [lumina]

@@ -15,7 +15,10 @@ sound on true time, about 7 ms later:
              surplus, so that what comes out runs at exactly 48 kHz
 A microphone without this fault never gives a beat to learn: its sound passes unchanged.
 Only numpy is needed. It looks only backwards, except for the 0.7 ms after each grid
-point that show whether a drop was there."""
+point that show whether a drop was there. With `look` it waits that many grid points longer
+(16 ms each) and puts each piece back at the best of the likely places: worth it for
+whoever subtracts the echo sample by sample (cutin.py), not for a listener. `made` tells
+which of the samples returned last were made up."""
 import numpy as np
 
 RATE = 48000
@@ -88,14 +91,16 @@ class MicClock:
     LOOK_S = 120           # how far back the following looks
     SHORTEST, LONGEST = 50, 700                             # beats looked for (0.8 to 11 s: 6700 to 480 ppm)
 
-    def __init__(self, period: float | None = None):
-        self.known = period
+    def __init__(self, period: float | None = None, look: int = 0):
+        self.known, self.look = period, look
         self.raw = np.zeros(4096)                           # the last samples as they came
         self.n = 0                                          # samples received
         self.line = np.zeros(4096)                          # the sound with its holes bridged
+        self._new = np.zeros(4096, bool)                    # which of it was made up
+        self.made = np.zeros(0, bool)                       # the same for what `feed` returned last
         self.wrote = 0                                      # samples ever put on the line
         self.held = np.zeros(0)                             # received, waiting for a grid point's decision
-        self.pos = float(-(DROP + MARGIN))                  # where on the line the next output is read
+        self.pos = float(-self._reserve)                    # where on the line the next output is read
         self.period = self.due = self.place = None          # the beat; the next drop (grid step); its place on the grid
         self.log: list[tuple[int, float]] = []              # drops put back: (sample received, evidence)
         self.heard = self.missed = self.late = 0
@@ -108,6 +113,10 @@ class MicClock:
         self.due_was = self.score = 0.0
         self._lately: list[float] = []                      # the evidence at the last few drops
         self._doubt = False                                 # looking for the beat again while following this one
+
+    @property
+    def _reserve(self) -> int:
+        return DROP + MARGIN + self.look * GRID
 
     # ------------------------------------------------------------------ what the caller sees
 
@@ -123,9 +132,10 @@ class MicClock:
     def feed(self, samples: np.ndarray) -> np.ndarray:
         x = np.asarray(samples)
         x = x.astype(np.float64)
-        out = []
+        out, self._mades = [], []
         for i in range(0, x.size, 256):                     # small steps keep every decision in time
             out.append(self._step(x[i:i + 256]))
+        self.made = np.concatenate(self._mades) if self._mades else np.zeros(0, bool)
         return np.concatenate(out) if out else np.zeros(0)
 
     # ------------------------------------------------------------------ one small step
@@ -147,7 +157,7 @@ class MicClock:
             start = self.n - self.held.size                 # the number of the first sample still held
             step = (start - self.place + GRID - 1) // GRID
             at = step * GRID + self.place                   # the next grid point
-            if at + PEEK > self.n:
+            if at + self.look * GRID + PEEK > self.n:
                 free = min(self.held.size, max(0, at - start))
                 self._append(self.held[:free])
                 self.held = self.held[free:]
@@ -163,9 +173,10 @@ class MicClock:
                 self.held = np.zeros(0)
                 return self._read(x.size)
 
-    def _append(self, x: np.ndarray):
+    def _append(self, x: np.ndarray, made: bool = False):
         if x.size:
             self.line = np.concatenate([self.line, x])[-4096:]
+            self._new = np.concatenate([self._new, np.full(x.size, made)])[-4096:]
             self.wrote += x.size
 
     def _read(self, count: int) -> np.ndarray:
@@ -180,6 +191,8 @@ class MicClock:
         f = (f - k)[:, None]
         idx = base - (self.wrote - self.line.size) - (TAPS // 2 - 1)
         self.late += int(idx[-1] + TAPS > self.line.size)   # must stay 0: the reserve was too small
+        mid = np.clip(idx + TAPS // 2 - 1, 0, self.line.size - 2)
+        self._mades.append(self._new[mid] | self._new[mid + 1])
         seg = self.line[np.clip(idx[:, None] + np.arange(TAPS), 0, self.line.size - 1)]
         return (seg * (_SINC[k] * (1 - f) + _SINC[np.minimum(k + 1, PHASES)] * f)).sum(1)
 
@@ -193,19 +206,24 @@ class MicClock:
 
     def _dropped_here(self, step: int, at: int) -> bool:
         """Is a drop at this grid point? Every grid point's evidence is remembered; near the
-        next expected drop it is weighed against what the beat says."""
-        odds = 0.0
-        if abs(step - self.due) < 5:                        # far from the next drop there is nothing to learn
-            i = self.raw.size - (self.n - at)               # the grid point in the recent samples
-            odds = float(_evidence(self.raw[i - 2048:i], self.raw[i:i + PEEK])[0])
-        self._heard_at.append(odds)
-        if len(self._heard_at) > self.LOOK_S * RATE // GRID:
+        next expected drop it is weighed against what the beat says, and against the grid
+        points after it as far as `look` lets us see them."""
+        ahead = step + self.look
+        while self._from + len(self._heard_at) <= ahead:    # evidence is taken once per grid point, as soon as it can be
+            s = self._from + len(self._heard_at)
+            i = self.raw.size - (self.n - (at + (s - step) * GRID))
+            near = abs(s - self.due) < (8 if self.look else 5) and i >= 2048    # far from the next drop there is nothing to learn
+            self._heard_at.append(float(_evidence(self.raw[i - 2048:i], self.raw[i:i + PEEK])[0]) if near else 0.0)
+        while len(self._heard_at) > self.LOOK_S * RATE // GRID:
             self._heard_at.pop(0)
             self._from += 1
+        odds = self._heard_at[step - self._from]
         chance = self._chance.get(step, 0.0)
-        later = sum(c for s, c in self._chance.items() if s > step)
-        last = later == 0.0 and step >= self.due - 1        # every beat has its drop: at the last likely step it is put back
-        if not last and (chance == 0.0 or np.exp(min(odds, 30.0)) * chance < later):
+        later = [c * np.exp(min(self._heard_at[s - self._from], 30.0) if s <= ahead else 0.0)
+                 for s, c in self._chance.items() if s > step]
+        last = not later and step >= self.due - 1           # every beat has its drop: at the last likely step it is put back
+        rest = max(later, default=0.0) if self.look else sum(later)
+        if not last and (chance == 0.0 or np.exp(min(odds, 30.0)) * chance < rest):
             return False
         self.heard += int(odds > HEARD)
         self.missed += int(odds <= HEARD)
@@ -221,7 +239,7 @@ class MicClock:
         self._refit(step)
         if self.locked:
             late = (step - self.due_was) * GRID * self.ppm * 1e-6
-            self._off = reserve - (DROP + MARGIN) + late
+            self._off = reserve - self._reserve + late
         return True
 
     def _refit(self, drop: int):
@@ -235,6 +253,10 @@ class MicClock:
         span = max(4.0, last / self.period)
         P = self.period + np.linspace(-1, 1, 41) * min(0.9, 6.0 / span)
         F = np.linspace(-1.95, 0.95, 30)                    # the store was full this much before the drop's step (ceil)
+        held = np.zeros(30)
+        if self.look:                                       # it can see that its last guess was wrong: look wider, and
+            F = np.linspace(-5.95, 5.95, 120)               # where nothing is heard the beat goes on as expected
+            held = -0.5 * (np.maximum(0.0, np.abs(F - np.clip(self.due - drop, -5.0, 5.0)) - 0.5) / 1.5) ** 2
         n = np.arange(int(last / P[0]) + 1)
         at = np.ceil(last + F[None, :, None] - n[None, None, :] * P[:, None, None]).astype(int)
         ok = (at >= 0) & (at < v.size)
@@ -243,6 +265,7 @@ class MicClock:
         if self.score < -20.0:                              # nothing speaks for this beat any more
             self._forget()
             return
+        score = score + held[None, :]
         w = np.exp(score - score.max())
         w /= w.sum()
         self.period = float((w.sum(1) * P).sum())
@@ -267,13 +290,13 @@ class MicClock:
         peak = np.abs(self.line[-1024:]).max() + 1.0
         y = np.clip(y, -peak, peak)
         y[-64:] += np.linspace(0, 1, 64) * (self.held[0] - y[-1])
-        self._append(y)
+        self._append(y, made=True)
 
     def _forget(self):
         self.known, self.period, self.due, self.place = self.period, None, None, None
         self._blocks, self._heard_at, self._chance, self._lately, self._off = [], [], {}, [], 0.0
         self._doubt = False
-        self.pos = self.wrote - float(DROP + MARGIN) + self._given - self.n
+        self.pos = self.wrote - float(self._reserve) + self._given - self.n
 
     # ------------------------------------------------------------------ learning the beat
 
@@ -349,9 +372,10 @@ class MicClock:
         while self._from + len(self._heard_at) <= now:      # the one after the last whole step, not yet judged
             self._heard_at.append(0.0)
         prev = first + self._first + np.floor((now - first - self._first) / slope) * slope
+        self.due = float(prev)
         self._refit(int(np.ceil(prev - 0.5)))
         if not self.locked:
             return
         since = (now - self.due_was) * GRID * self.ppm * 1e-6
         # Start reading where the beat says the reserve will be right (one jump, now).
-        self.pos = self._given - self.n + self.wrote - (DROP + MARGIN) + max(0.0, min(float(DROP), since))
+        self.pos = self._given - self.n + self.wrote - self._reserve + max(0.0, min(float(DROP), since))

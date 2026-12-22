@@ -11,6 +11,7 @@ Run:  .venv/bin/python -m anve_device.main [--config config.toml] [--url ws://..
 """
 import argparse
 import asyncio
+import base64
 import logging
 import os
 import re
@@ -29,7 +30,9 @@ from . import skills
 from .appapi import AppApi, pair_file
 from .audio import Capture, nodes
 from .client import Client
+from .cutin import CutIn
 from .dsp import Agc
+from .ident import state_dir
 from .playback import EARCONS, EchoCancel, Playback, tone
 from .turn import Turn
 from .wake import RATE, Burst, Enrolled, Head, Segmenter, SileroVAD, Spotter
@@ -84,6 +87,8 @@ class Device:
                              on_state=self.on_devices, on_loaded=self.on_canceller,
                              clock_repair=a["mic_clock_repair"])
         self.capture = Capture(EchoCancel.SOURCE)
+        self.cutin = CutIn(self.on_cut_in, str(state_dir()), w["cut_in_keep"] or None) if w["cut_in"] else None
+        self.cut: dict | None = None                  # an answer just cut off, until it is certain that somebody spoke
         self.playback = Playback(EchoCancel.SINK, jitter_ms=a["jitter_ms"],
                                  tail_ms=a["output_tail_ms"])
         self.agc = Agc(a["agc_target_db"], a["agc_max_gain_db"])
@@ -161,7 +166,7 @@ class Device:
         self.spot_busy = False
         self.spot_next = None                         # the newest segment waiting for the recogniser
         self._diag_checked, self._diag_until = 0.0, 0.0
-        self.stats = {"wakes": 0, "barges": 0, "waited": 0, "replaced": 0, "spot_ms": deque(maxlen=200)}
+        self.stats = {"wakes": 0, "barges": 0, "cut_ins": 0, "waited": 0, "replaced": 0, "spot_ms": deque(maxlen=200)}
         self._look = "idle"
         # the phone app's API on the local network (appapi.py)
         self.app = AppApi(self, cfg) if cfg["app"]["enabled"] else None
@@ -516,6 +521,7 @@ class Device:
                 log.info("turn done: server latency %s ms", m["latency_ms"])
         elif t == "transcript.in":
             log.debug("%s %s", t, m.get("text"))
+            self.cut = None                           # somebody did speak: the old answer is done with
             if m.get("typed"):
                 # our own "say this line" request, echoed: from here on the audio is the
                 # announcement, so stop throwing reply audio away
@@ -607,6 +613,8 @@ class Device:
         opened again on them."""
         await self.capture.kick()
         self.playback.flush()
+        if self.cutin:
+            await self.cutin.start(self.ec.raw_mic, self.ec.speaker)
         asyncio.create_task(self._startup_sound())
 
     async def _startup_sound(self):
@@ -1029,6 +1037,71 @@ class Device:
             await self.media.pause()
         self.look()
 
+    # ---------- somebody speaks while ANVE speaks (cutin.py) ----------
+
+    def _may_cut_in(self) -> bool:
+        """Is this a moment in which a person may simply speak over ANVE? While her answer plays in a talk."""
+        return bool(time.monotonic() < self.reply_until and self.playback.active and self.srv.get("cloud")
+                    and not (self.muted or self.ptt or self.recording or self.meeting or self._media_on()))
+
+    async def on_cut_in(self, word: dict):
+        do = word.get("do")
+        if do == "stop" and self._may_cut_in():
+            await self._cut_in(float(word.get("ago") or 0.5), base64.b64decode(word.get("words") or ""))
+        elif do == "lower" and self._may_cut_in():
+            await self.playback.lower(True)
+            asyncio.create_task(self._not_for_long())
+        else:
+            await self.playback.lower(False)
+
+    async def _not_for_long(self):
+        """Her voice never stays down: the listener decides within half a second."""
+        await asyncio.sleep(1.5)
+        await self.playback.lower(False)
+
+    async def _cut_in(self, ago: float, words: bytes = b""):
+        """A person has begun to speak over her answer, `ago` seconds ago: she stops, and the same talk goes on
+        with their words from the first one, just as after a "Hey ANVE" inside a talk, only without the chime."""
+        self.stats["cut_ins"] += 1
+        log.info("somebody speaks over the answer (since %.2f s): stopping", ago)
+        self.cut = cut = {"rest": self.playback.cut(), "words": words}
+        self.reply_until = 0.0
+        await self.client.send({"type": "wake", "word": "", "score": 1.0})
+        # Their words so far come from the listener, whole; without them, from the usual path.
+        for i in range(0, len(words) - FRAME * 2 + 1, FRAME * 2):
+            await self.client.send_audio(words[i:i + FRAME * 2])
+        self.send_from = None if words else self.index - int((ago + 0.3) * RATE)
+        self.streaming, self.wake_t = True, time.monotonic()
+        self.segmenter.reset()
+        self.look()
+        asyncio.create_task(self._carry_on(cut))
+
+    async def _carry_on(self, cut: dict, wait_s: float = 3.0):
+        """It was a noise, and nobody was heard after it: she takes up her answer where she stopped. After
+        something that sounded like speech she stays silent, also when ANVE made nothing of it ("ruko")."""
+        if await asyncio.to_thread(self._spoken, cut["words"]):
+            return
+        await asyncio.sleep(wait_s)
+        if self.cut is not cut or not self.srv.get("cloud") or not hasattr(self.client, "take_back"):
+            return
+        self.cut = None
+        rest = cut["rest"] + self.client.take_back()
+        if rest and not self.playback.active:
+            log.info("nobody had spoken: going on with the answer (%.1f s of it left)", len(rest) / 48000)
+            self.playback.play(rest)
+            self.reply_until = time.monotonic() + self.playback.remaining()
+            self.look()
+
+    @staticmethod
+    def _spoken(words: bytes) -> bool:
+        """Is there speech in it (a quarter of a second or more)? The box's own speech detector decides."""
+        if not words:
+            return False
+        vad, n = SileroVAD(), 0
+        for i in range(0, len(words) - 1023, 1024):
+            n += vad.feed(words[i:i + 1024]) >= 0.5
+        return n >= 8
+
     async def open_talk(self, opening: str):
         """The cloud's `listen` (protocol 2): a talk in which ANVE speaks first, such as
         "your deck is ready". After that it is an ordinary talk."""
@@ -1348,6 +1421,8 @@ class Device:
         await self.client.close()
         for t in tasks:
             t.cancel()
+        if self.cutin:
+            await self.cutin.stop()
         if self.media:
             await self.media.close()
         await self.capture.close()

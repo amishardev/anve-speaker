@@ -38,6 +38,8 @@ DEFAULTS = {
         "tokens": 24,                # how much text one decode may produce (see wake.Spotter)
         "word": "hey_anve",
         "barge_in": True,            # spot "stop" / "cancel" / the wake word while it talks
+        "cut_in": False,             # anybody may simply speak over it: it lowers its voice, makes sure, stops (cutin.py)
+        "cut_in_keep": "",           # for tests: a folder that keeps 6 s of sound around each such decision
         # the owner's own recorded "Hey ANVE", matched by sound (wake.Enrolled). The file
         # is made on the device by tools/wake_enroll.py and never leaves it. "" = off.
         # Limits: lower = stricter. whole: the clip is the phrase; prefix: it starts with it.

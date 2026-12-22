@@ -1,0 +1,401 @@
+"""Notices somebody speaking while ANVE speaks: a small program of its own.
+
+    python -m anve_device.cutin --mic <microphone node> --speaker <speaker node>
+
+It records two things in one stream, so that they can never slip against each other: the plain
+microphone, and what is being sent to the speaker. Her own voice is taken out (micclock.py,
+follow.py); a small network listens to what is left; and nobody is believed at the first sound:
+    lower   something sounds like a person: her voice goes down
+    stop    with her voice down it still sounds like a person, and it is not her own echo that
+            has moved: she stops
+    back    it was nothing: her voice comes up again
+Each is one line of JSON on the output, read by `CutIn` for main.py. Everything stays on this
+device, and nothing is kept unless --keep names a folder (for tests)."""
+import argparse
+import asyncio
+import base64
+import json
+import logging
+import os
+import select
+import signal
+import subprocess
+import sys
+import time
+import wave
+from pathlib import Path
+
+import numpy as np
+
+from .follow import EDGES, PRE, STEP, Follow, Front, bands
+from .micclock import MicClock
+from .micrepair import Beat, _end_with_me
+
+BANDS = EDGES.size - 1
+SPAN = 256                                      # samples per look (32 ms), one look every 20 ms
+_WINDOW = np.hanning(SPAN)
+_SUM = bands(SPAN)
+
+
+class Features:
+    """What the network is told every 20 ms, in dB per pitch band: what is left, her part in the
+    microphone, the microphone itself, and the leftover to expect."""
+
+    def __init__(self):
+        self.tail = np.zeros((3, SPAN - STEP))
+
+    def feed(self, left: np.ndarray, hers: np.ndarray, heard: np.ndarray, expect: np.ndarray) -> np.ndarray:
+        z = np.concatenate([self.tail, np.stack([left, hers, heard])], 1)
+        self.tail = z[:, STEP:]
+        power = np.abs(np.fft.rfft(z * _WINDOW, axis=1)) ** 2 @ _SUM / 96
+        return 10 * np.log10(np.concatenate([power.ravel(), expect / STEP]) + 1e-9)
+
+
+def prepare(x: np.ndarray, before: np.ndarray) -> np.ndarray:
+    """The network's input for one step. `before`: her part in the five steps before, newest
+    first; a voice rings on in a room for a moment."""
+    left, hers, heard, expect = x.reshape(4, BANDS)
+    rings = np.maximum(hers, (before - 1.5 * np.arange(1, 6)[:, None]).max(0))
+    return np.concatenate([(left + 60) / 20, (rings + 60) / 20, (heard + 60) / 20,
+                           np.clip(left - rings, -30, 40) / 15, np.clip(left - expect, -20, 40) / 10])
+
+
+def _sigmoid(x):
+    return 1 / (1 + np.exp(-np.clip(x, -30, 30)))
+
+
+class Net:
+    """A few very small recurrent networks (75 -> 48 -> 48 -> 1); their mean counts."""
+
+    def __init__(self, path: str):
+        z = np.load(path)
+        self.parts = [{k.split("/")[1]: z[k] for k in z.files if k.startswith(f"{i}/")}
+                      for i in range(int(z["count"]))]
+        self.reset()
+
+    def reset(self):
+        self.h = [np.zeros(p["o.weight"].shape[1]) for p in self.parts]
+        self.before = np.full((5, BANDS), -90.0)
+
+    def feed(self, x: np.ndarray) -> float:
+        """How likely somebody is speaking now (0 to 1)."""
+        v = prepare(x, self.before)
+        self.before = np.concatenate([x[None, BANDS:2 * BANDS], self.before[:-1]])
+        out = 0.0
+        for i, p in enumerate(self.parts):
+            a = np.maximum(p["i.weight"] @ v + p["i.bias"], 0)
+            n, h = p["o.weight"].shape[1], self.h[i]
+            u = p["g.weight_ih_l0"] @ a + p["g.bias_ih_l0"]
+            w = p["g.weight_hh_l0"] @ h + p["g.bias_hh_l0"]
+            r, z = _sigmoid(u[:n] + w[:n]), _sigmoid(u[n:2 * n] + w[n:2 * n])
+            self.h[i] = h = (1 - z) * np.tanh(u[2 * n:] + r * w[2 * n:]) + z * h
+            out += float(_sigmoid(p["o.weight"] @ h + p["o.bias"])[0])
+        return out / len(self.parts)
+
+
+class Judge:
+    """From a first suspicion to certainty. `feed` returns "lower", "stop", "back" or None."""
+
+    NOTICE, NOTICE_FOR = 0.6, 3                 # this likely for this many steps running: lower her voice
+    SURE, SURE_FOR, OF_LAST = 0.9, 6, 9         # with her voice down: this likely in 6 of the last 9 steps
+    SETTLE = 6                                  # steps until the lower voice has reached the microphone
+    GIVE_UP = 26                                # steps after which it was nothing (0.5 s)
+    WARY = 75                                   # after a false one: be harder to convince for 1.5 s
+
+    def __init__(self):
+        self.run = self.wary = 0
+        self.since = None                       # steps since her voice was lowered
+        self.last: list[bool] = []
+
+    def drop(self) -> bool:
+        """She has finished: nothing is left to decide. True if her voice was down."""
+        down, self.since, self.run = self.since is not None, None, 0
+        return down
+
+    def feed(self, p: float, her_echo_moved=lambda: False) -> str | None:
+        self.wary = max(0, self.wary - 1)
+        if self.since is None:
+            line = 0.9 if self.wary else self.NOTICE
+            self.run = self.run + 1 if p >= line else 0
+            if self.run < self.NOTICE_FOR:
+                return None
+            self.run, self.since, self.last = 0, 0, []
+            return "lower"
+        self.since += 1
+        if self.since > self.SETTLE:
+            self.last = (self.last + [p >= self.SURE])[-self.OF_LAST:]
+            if sum(self.last) >= self.SURE_FOR and not her_echo_moved():
+                self.since = None
+                return "stop"
+        if self.since >= self.GIVE_UP:
+            self.since, self.wary = None, self.WARY
+            return "back"
+        return None
+
+
+class Listener:
+    """The whole chain for 20 ms at a time: 960 samples of the plain microphone and of what was
+    sent to the speaker (48 kHz, int16 values). `feed` returns what the judge says, if anything."""
+
+    READY = 20                                  # steps after she begins before anything is believed (0.4 s)
+
+    def __init__(self, net: Net, beat: float | None = None, room: dict | None = None):
+        self.clock = MicClock(period=beat, look=2)
+        self.sent, self.mic = Front(), Front()
+        self.follow, self.features, self.net, self.judge = Follow(room), Features(), net, Judge()
+        self.flags = np.zeros(156, bool)
+        self.k = self.began = 0
+        self.spoke = -10 ** 6                   # the last step in which something was sent
+        self.p = 0.0
+        self.since = 0                          # the step in which the present suspicion began
+        self.took: list[float] = []             # dB taken away, one value per loud step
+        self.clean = [np.zeros(STEP)] * 125     # what was left of the last 2.5 s: the person's words, whole
+
+    @property
+    def able(self) -> bool:
+        """Only while her voice is really being taken out may anything that is left be believed."""
+        return len(self.took) >= 50 and float(np.median(self.took[-150:])) > 8.0
+
+    @property
+    def speaking(self) -> bool:
+        return self.k - self.spoke < 25
+
+    def feed(self, mic: np.ndarray, sent: np.ndarray) -> str | None:
+        x = self.clock.feed(mic)
+        flags = np.concatenate([self.flags, self.clock.made])
+        self.flags = flags[-156:]
+        made = (np.lib.stride_tricks.sliding_window_view(flags, 157)[::6].any(1) if flags.any()
+                else np.zeros(STEP, bool))
+        a, b = self.sent.feed(sent / 32768), self.mic.feed(x / 32768)
+        left, hers, expect = self.follow.step(a, b, made)
+        self.k += 1
+        self.clean = self.clean[1:] + [left]
+        if np.mean(a * a) > 1e-7:
+            if self.k - self.spoke > 100:       # she begins to speak
+                self.began = self.k
+                self.net.reset()
+            self.spoke = self.k
+        elif self.k - self.spoke > 100:
+            self.p = 0.0
+            return "back" if self.judge.drop() else None
+        self.p = self.net.feed(self.features.feed(left, hers, b * ~made, expect))
+        if self.follow.her and not self.follow.odd:
+            self.took = (self.took + [10 * np.log10((np.mean(b * b) + 1e-9) / (np.mean(left * left) + 1e-9))])[-3000:]
+        if not self.speaking or self.k - self.began < self.READY or not self.able:
+            return "back" if self.judge.drop() else None
+        if self.p < 0.3 and self.judge.since is None:
+            self.since = self.k
+        return self.judge.feed(self.p, self.follow.moved)
+
+
+    def words(self) -> bytes:
+        """What the person has said so far over her voice, from a moment before it began: 16 kHz PCM16, at a
+        speaking level. The echo canceller of the usual path would have cut holes in it."""
+        n = int(np.clip(self.k - self.since + 15, 25, len(self.clean)))
+        x = np.convolve(np.concatenate(self.clean[-n:]), PRE ** np.arange(120))[:n * STEP]     # the lift taken out again
+        y = np.zeros(2 * x.size)
+        y[::2] = x * 2
+        t = np.arange(-20, 21)
+        y = np.convolve(y, np.sinc(t / 2) / 2 * np.kaiser(41, 6.0), "same")
+        loud = np.sqrt(np.sort(np.mean(y[:y.size // 640 * 640].reshape(-1, 640) ** 2, 1))[-5:].mean()) + 1e-6
+        return (np.clip(y * min(0.13 / loud, 12.0), -1, 1) * 32767).astype("<i2").tobytes()
+
+
+# ---------------------------------------------------------------------- the program
+
+NAME = "anve_cutin"
+BLOCK = 960 * 2 * 2                             # bytes: 20 ms of two int16 channels at 48 kHz
+log = logging.getLogger("anve.cutin")
+
+
+def _ports(which: str, start: str) -> list[str]:
+    out = subprocess.run(["pw-link", which], capture_output=True, text=True, timeout=5).stdout
+    return sorted(s for s in (line.strip() for line in out.splitlines()) if s.startswith(start))
+
+
+def _join(mic: str, speaker: str, patience: float = 8.0) -> bool:
+    """Links the microphone to the recorder's left side and what goes to the speaker to its right."""
+    end = time.monotonic() + patience
+    while time.monotonic() < end:
+        ours = _ports("-i", f"{NAME}:input_")
+        a, b = _ports("-o", f"{mic}:capture_"), _ports("-o", f"{speaker}:monitor_")
+        if len(ours) == 2 and a and b:
+            return all(subprocess.run(["pw-link", x, y], timeout=5).returncode == 0
+                       for x, y in ((a[0], ours[0]), (b[0], ours[1])))
+        time.sleep(0.2)
+    return False
+
+
+class Memory:
+    """The room, kept over a restart: it changes little from talk to talk."""
+
+    def __init__(self, path: str | None, mic: str, speaker: str):
+        self.path, self.of, self.saved = path, f"{mic} {speaker}", 0.0
+
+    def get(self) -> dict | None:
+        try:
+            with np.load(self.path) as z:
+                if str(z["of"]) == self.of:
+                    return {k: z[k] for k in ("W", "P", "usual", "delay")}
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        return None
+
+    def put(self, room: dict | None):
+        if not self.path or not room or time.monotonic() - self.saved < 60:
+            return
+        self.saved = time.monotonic()
+        try:
+            with open(self.path + ".new", "wb") as f:
+                np.savez(f, of=self.of, W=room["W"].astype(np.complex64), P=room["P"].astype(np.float32),
+                         usual=room["usual"].astype(np.float32), delay=room["delay"])
+            os.replace(self.path + ".new", self.path)
+        except OSError:
+            log.warning("the room could not be kept in %s", self.path)
+
+
+def run(mic: str, speaker: str, net: str, state: str | None, keep: str | None) -> int:
+    record = subprocess.Popen(
+        ["pw-record", "--raw", "--rate", "48000", "--channels", "2", "--channel-map", "FL,FR",
+         "--format", "s16", "--latency", "20ms", "--target", "0", "-P",
+         json.dumps({"node.name": NAME, "node.description": "ANVE, listening for an interruption",
+                     "node.dont-reconnect": True}), "-"],
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, preexec_fn=_end_with_me)
+    folder = Path(state) if state else None
+    memory = Memory(str(folder / "cutin-room.npz") if folder else None, mic, speaker)
+    beat = Beat(str(folder / "mic-beat.json") if folder else None).get(mic)
+    ears = Listener(Net(net), beat, memory.get())
+    tape: list[bytes] = []                      # the last 6 s, only with --keep
+    kept_at, count = None, {"lower": 0, "stop": 0, "back": 0}
+    fd, have, busy, steps, told, silent = record.stdout.fileno(), b"", 0.0, 0, time.monotonic(), 0
+    try:
+        if not _join(mic, speaker):
+            log.warning("the microphone or the speaker could not be joined to the recorder")
+            return 1
+        log.info("listening for an interruption: %s against %s%s%s", mic, speaker,
+                 ", the room is known" if ears.follow.found == "again" else "", f", beat {beat:.2f}" if beat else "")
+        while True:
+            if not select.select([fd], [], [], 5.0)[0]:
+                log.warning("nothing was recorded for 5 s")
+                return 1
+            got = os.read(fd, 1 << 16)
+            if not got:
+                log.warning("the recorder ended")
+                return 1
+            have += got
+            while len(have) >= BLOCK:
+                piece, have = have[:BLOCK], have[BLOCK:]
+                t = time.perf_counter()
+                x = np.frombuffer(piece, dtype="<i2").reshape(-1, 2).astype(np.float64)
+                silent = 0 if x[:, 0].any() else silent + 1
+                if silent > 500:
+                    log.warning("the microphone has been sending nothing but zeros for 10 s")
+                    return 1
+                was = ears.speaking
+                said = ears.feed(x[:, 0], x[:, 1])
+                if said:
+                    count[said] += 1
+                    note = {"do": said, "ago": round((ears.k - ears.since) * 0.02 + 0.06, 2), "p": round(ears.p, 2)}
+                    if said == "stop":
+                        note["words"] = base64.b64encode(ears.words()).decode()
+                    print(json.dumps(note), flush=True)
+                    log.info("%s (%.0f %% sure, began %.2f s ago)", said, ears.p * 100, note["ago"])
+                    if keep and said != "back":
+                        kept_at = ears.k + 50
+                busy += time.perf_counter() - t
+                steps += 1
+                if keep:
+                    tape = (tape + [piece])[-300:]
+                    if kept_at == ears.k:
+                        _tape(keep, tape)
+                if was and not ears.speaking:
+                    memory.put(ears.follow.room())
+            for entry in ears.follow.log:
+                log.info("her voice at the microphone: %s, %.1f ms late (%.2f)", entry[1], entry[2], entry[3])
+            ears.follow.log.clear()
+            if time.monotonic() - told > 600:
+                log.info("%.0f %% of one core; her voice goes down by %.0f dB; %d lowered, %d stopped, %d brought back",
+                         busy / (steps * 0.02) * 100, np.median(ears.took) if ears.took else 0, *count.values())
+                told, busy, steps = time.monotonic(), 0.0, 0
+    finally:
+        if record.poll() is None:
+            record.terminate()
+
+
+def _tape(folder: str, tape: list[bytes]):
+    path = Path(folder) / time.strftime("cutin-%m%d-%H%M%S.wav")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with wave.open(str(path), "wb") as w:
+            w.setnchannels(2)
+            w.setsampwidth(2)
+            w.setframerate(48000)
+            w.writeframes(b"".join(tape))
+    except OSError:
+        log.warning("could not keep %s", path)
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--mic", required=True, help="the real microphone's PipeWire node name")
+    ap.add_argument("--speaker", required=True, help="the real speaker's PipeWire node name")
+    ap.add_argument("--net", default=str(Path(__file__).with_name("cutin.npz")))
+    ap.add_argument("--state", default=None, help="the folder that keeps the room and the microphone's beat")
+    ap.add_argument("--keep", default=None, help="for tests: keep 6 s of sound around each decision here")
+    a = ap.parse_args()
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s", stream=sys.stderr)
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    try:
+        return run(a.mic, a.speaker, a.net, a.state, a.keep)
+    except (KeyboardInterrupt, BrokenPipeError):
+        return 0
+
+
+# ---------------------------------------------------------------------- the speaker's side of it
+
+
+class CutIn:
+    """Keeps the program above running next to the speaker and passes its words on:
+    `on_word({"do": "lower" | "stop" | "back", "ago": seconds since the person began, ...})`; with
+    "stop" come the person's `words` so far (16 kHz PCM16, base64)."""
+
+    def __init__(self, on_word, state: str | None = None, keep: str | None = None):
+        self.on_word, self.state, self.keep = on_word, state, keep
+        self._task = self._proc = None
+
+    async def start(self, mic: str, speaker: str):
+        await self.stop()
+        self._task = asyncio.create_task(self._run(mic, speaker))
+
+    async def stop(self):
+        task, self._task = self._task, None
+        if task:
+            task.cancel()
+        p, self._proc = self._proc, None
+        if p and p.returncode is None:
+            p.terminate()
+            try:
+                await asyncio.wait_for(p.wait(), 2)
+            except asyncio.TimeoutError:
+                p.kill()
+
+    async def _run(self, mic: str, speaker: str):
+        more = [a for k, v in (("--state", self.state), ("--keep", self.keep)) if v for a in (k, v)]
+        while True:
+            self._proc = p = await asyncio.create_subprocess_exec(
+                sys.executable, "-m", "anve_device.cutin", "--mic", mic, "--speaker", speaker, *more,
+                stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, limit=1 << 20)
+            async for line in p.stdout:
+                try:
+                    word = json.loads(line)
+                    await self.on_word(word)
+                except Exception:                            # noqa: BLE001
+                    log.exception("a word from the listener could not be used")
+            await p.wait()
+            await self.on_word({"do": "back"})             # never leave her voice down
+            log.warning("the listener for interruptions ended (%s); starting it again", p.returncode)
+            await asyncio.sleep(5)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

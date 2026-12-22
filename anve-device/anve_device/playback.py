@@ -38,7 +38,7 @@ class EchoCancel:
                  on_state=None, on_loaded=None, clock_repair: bool = False):
         self.mic_match, self.speaker_match = mic_match, speaker_match
         self.ns, self.on_state, self.on_loaded = noise_suppression, on_state, on_loaded
-        self.mic = self.speaker = None
+        self.mic = self.speaker = self.raw_mic = None
         self.ready = asyncio.Event()
         self.clock_repair = clock_repair
         self._proc = self._repair = None
@@ -73,7 +73,7 @@ class EchoCancel:
                 if self.on_state:
                     await self.on_state(bool(mic), bool(spk))
                 if mic and spk:
-                    self.mic, self.speaker = mic, spk
+                    self.mic, self.speaker, self.raw_mic = mic, spk, mic
                     if self.clock_repair:
                         self.mic = await self._corrected(mic)
                     self._proc = await asyncio.create_subprocess_exec(
@@ -157,6 +157,8 @@ class Playback:
 
     RATE = 24000
     BPS = RATE * 2
+    NODE = "anve-playback"
+    LOW = 0.16                                # her voice while somebody may be speaking: -16 dB
 
     def __init__(self, sink: str, *, jitter_ms: int = 80, tail_ms: int = 300):
         self.sink = sink
@@ -170,6 +172,8 @@ class Playback:
         self._last_write = 0.0
         self._gen = 0
         self.level = 0.0                      # 0..1, of what is being played now
+        self.low = False                      # her voice is down for a moment
+        self._recent = bytearray()            # what was accepted since this answer began (see cut)
 
     def start(self):
         self._task = asyncio.create_task(self._writer())
@@ -188,8 +192,36 @@ class Playback:
 
     def play(self, pcm: bytes):
         if pcm:
+            if not self.active:
+                self._recent.clear()
+            self._recent += pcm
+            if len(self._recent) > 120 * self.BPS:
+                del self._recent[:60 * self.BPS]
             self._queued += len(pcm)
             self._q.put_nowait((self._gen, pcm))
+
+    async def lower(self, on: bool):
+        """Her voice down for a moment, or up again. The volume of the stream itself is changed, so it is
+        heard within about 50 ms, whatever is already on its way to the speaker."""
+        if on == self.low:
+            return
+        self.low = on
+        try:
+            p = await asyncio.create_subprocess_exec(
+                "pw-cli", "s", self.NODE, "Props", "{ volume: %.2f }" % (self.LOW if on else 1.0),
+                stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
+            await asyncio.wait_for(p.wait(), 2)
+        except Exception as e:                               # noqa: BLE001
+            log.warning("her volume could not be changed (%s)", type(e).__name__)
+
+    def cut(self, back_s: float = 0.5) -> bytes:
+        """Stop sound now, as `flush`, and give back what had not been heard yet, from `back_s`
+        before that point: enough to go on from there if it turns out nobody had spoken."""
+        left = self._queued / self.BPS + max(0.0, self._play_until - time.monotonic())
+        n = min(len(self._recent), int((left + back_s) * self.RATE) * 2)
+        rest = bytes(self._recent[-n:]) if n and left > 0 else b""
+        self.flush()
+        return rest
 
     def flush(self):
         """Stop sound now (barge-in, `stop_audio`)."""
@@ -199,6 +231,8 @@ class Playback:
             self._q.get_nowait()
         self._play_until = 0.0
         self.level = 0.0
+        self.low = False                                     # the next stream starts at full volume
+        self._recent.clear()
         p, self._proc = self._proc, None
         if p and p.returncode is None:
             p.kill()
@@ -209,8 +243,9 @@ class Playback:
             "--channels", "1", "--format", "s16", "--latency", "40ms",
             # dont-reconnect: never let PipeWire move this stream straight onto the real
             # speaker, where the echo canceller would not see it as its reference
-            "-P", '{"node.name":"anve-playback","media.role":"Communication",'
-                  '"node.dont-reconnect":true}', "-",
+            # restore-props: PipeWire would remember a lowered volume and start the next answer with it
+            "-P", '{"node.name":"' + self.NODE + '","media.role":"Communication",'
+                  '"node.dont-reconnect":true,"state.restore-props":false}', "-",
             stdin=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
 
     async def _writer(self):

@@ -1,0 +1,233 @@
+#!/usr/bin/env python3
+"""Speaking over ANVE (follow.py, cutin.py, and what main.py does with it), tested without a microphone, a
+speaker or a network:   python tools/cutin_test.py
+
+A room is made up: her voice (the recorded lines in sounds/) goes through a speaker whose clock zigzags and
+through a room that rings on, and somebody else's line is laid over it."""
+import asyncio
+import base64
+import sys
+import time
+import types
+from pathlib import Path
+
+import numpy as np
+
+HERE = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(HERE))
+from anve_device import cutin as C  # noqa: E402
+from anve_device.follow import Follow, Front, STEP  # noqa: E402
+
+ok = total = 0
+
+
+def check(name, cond, detail=""):
+    global ok, total
+    total += 1
+    ok += bool(cond)
+    print(("  ok   " if cond else "  FAIL ") + name + (f"   [{detail}]" if detail else ""))
+
+
+def lines() -> list[np.ndarray]:
+    """The recorded lines at 48 kHz, full scale 1, the longest first."""
+    out = []
+    for p in sorted((HERE / "anve_device" / "sounds").glob("*.pcm"), key=lambda p: -p.stat().st_size):
+        x = np.frombuffer(p.read_bytes(), "<i2").astype(float) / 32768
+        t = np.arange(len(x) * 2) / 2
+        out.append(np.interp(t, np.arange(len(x)), x))
+    return out
+
+
+def room(seed=0, n=12000):
+    """300 ms of a room at 48 kHz: the direct sound, some walls, a tail that dies away."""
+    g = np.random.default_rng(seed)
+    t = np.arange(n) / 48
+    h = g.standard_normal(n) * 10 ** (-3 * t / 450) * 0.012 * (t > 2)
+    h[:60] += np.hanning(60) * 0.5
+    for _ in range(6):
+        i = int(g.uniform(2, 20) * 48)
+        h[i:i + 40] += np.hanning(40) * g.uniform(-0.12, 0.12)
+    return h
+
+
+def played(x, h, skip_at=None, skip_ms=20.0):
+    """What the microphone hears of `x`: 90 ms late, the speaker's clock 300 ppm slow, then 400 ppm fast, ..."""
+    n = len(x)
+    knots = np.arange(0, n + 4 * 48000, 4 * 48000)
+    late = np.cumsum([0] + [(4 * 48000) * (4e-4 if i % 2 else -3e-4) for i in range(len(knots) - 1)])
+    d = 90 * 48 + np.interp(np.arange(n), knots, late)
+    if skip_at:
+        d[int(skip_at * 48000):] += skip_ms * 48
+    y = np.interp(np.arange(n) - d, np.arange(n), x, 0, 0)
+    m = 1 << int(np.ceil(np.log2(n + len(h))))
+    y = np.fft.irfft(np.fft.rfft(y, m) * np.fft.rfft(h, m), m)[:n]
+    return y * 10 ** (-15 / 20) / np.std(y[np.abs(y) > 0.1 * np.abs(y).max()])      # as loud as on the owner's box at 70 %
+
+
+def follow_alone(x, y, known=None):
+    f, a, b = Follow(known), Front(), Front()
+    before, after, none = [], [], np.zeros(STEP, bool)
+    for i in range(0, len(x) - 959, 960):
+        u, v = a.feed(x[i:i + 960]), b.feed(y[i:i + 960])
+        left, _, _ = f.step(u, v, none)
+        before.append(np.mean(v * v))
+        after.append(np.mean(left * left))
+    return f, np.array(before), np.array(after)
+
+
+def gone(before, after, a, b):
+    s = slice(int(a * 50), int(b * 50))
+    return 10 * np.log10(before[s].sum() / (after[s].sum() + 1e-12))
+
+
+def test_follow(x, h):
+    print("taking her voice out")
+    noise = np.random.default_rng(1).standard_normal(len(x)) * 10 ** (-62 / 20)
+    y = played(x, h) + noise
+    f, before, after = follow_alone(x, y)
+    g1, g2 = gone(before, after, 6, 10), gone(before, after, 14, 20)
+    check("her voice is found and goes down by 14 dB or more while the speaker's clock zigzags", min(g1, g2) > 14, f"{g1:.0f} and {g2:.0f} dB")
+    check("the delay is right", abs(f.when[-1] / 8 + 12 - 90) < 6, f"{f.when[-1] / 8 + 12:.0f} ms")
+    r = f.room()
+    f, before, after = follow_alone(x, y, r)
+    g = gone(before, after, 1.5, 3)
+    check("with the room of the last talk it works within 1.5 s", g > 10 and f.log and f.log[0][1] == "the room of before", f"{g:.0f} dB")
+    f, before, after = follow_alone(x, played(x, h, skip_at=9.0) + noise)
+    g = gone(before, after, 12, 18)
+    check("a skip of the speaker (20 ms) is noticed and followed", g > 12 and any(q[1] == "skipped" for q in f.log), f"{g:.0f} dB, {[(q[1], round(q[0], 1)) for q in f.log]}")
+    f, before, after = follow_alone(x, noise)
+    check("a speaker that is off changes nothing", abs(gone(before, after, 5, 20)) < 1.0)
+
+
+def test_judge():
+    print("from a suspicion to certainty")
+
+    def say(ps, moved=False):
+        j, out = C.Judge(), []
+        for k, p in enumerate(ps):
+            w = j.feed(p, lambda: moved)
+            if w:
+                out.append((w, k))
+        return out
+    person = say([0.1] * 10 + [0.97] * 60)
+    check("somebody speaks: lower, then stop within 0.4 s", [w for w, _ in person][:2] == ["lower", "stop"] and person[1][1] - 10 <= 20, str(person[:2]))
+    check("a short sound: lower, then back, never stop", [w for w, _ in say([0.1] * 10 + [0.97] * 5 + [0.1] * 80)] == ["lower", "back"])
+    check("one loud moment does nothing", say([0.1] * 10 + [0.99] * 2 + [0.1] * 50) == [])
+    check("her own echo after a skip: no stop", all(w != "stop" for w, _ in say([0.97] * 60, moved=True)))
+    again = say([0.7] * 4 + [0.1] * 30 + [0.7] * 20)
+    check("after a false one it is harder to convince for a moment", [w for w, _ in again] == ["lower", "back"], str(again))
+
+
+def test_listener(x, h, other):
+    print("the whole listener")
+    if not Path(C.__file__).with_name("cutin.npz").exists():
+        check("the network is there (anve_device/cutin.npz)", False)
+        return
+    net = str(Path(C.__file__).with_name("cutin.npz"))
+    y = played(x, h) + np.random.default_rng(2).standard_normal(len(x)) * 10 ** (-62 / 20)
+
+    def words(mic):
+        e, out, t = C.Listener(C.Net(net)), [], 0.0
+        for i in range(0, len(x) - 959, 960):
+            s = time.perf_counter()
+            w = e.feed(mic[i:i + 960] * 32767, x[i:i + 960] * 32767)
+            t += time.perf_counter() - s
+            if w:
+                out.append((w, round(i / 48000, 2)))
+        return out, t / (len(x) / 48000)
+    alone, cost = words(y)
+    check("while she speaks alone she is never stopped", all(w != "stop" for w, _ in alone), f"{alone}, {cost * 100:.0f} % of one core")
+    at, z = 13.0, y.copy()
+    o = other[:int(2.5 * 48000)] * 0.08 / np.std(other[np.abs(other) > 0.01])        # a person at -22 dBFS
+    z[int(at * 48000):int(at * 48000) + len(o)] += o
+    over, _ = words(z)
+    e = C.Listener(C.Net(net))
+    e.since, e.k = 0, 60
+    e.clean = [np.sin(np.arange(i * STEP, (i + 1) * STEP) * 0.5) * 0.01 for i in range(125)]
+    w = np.frombuffer(e.words(), "<i2")
+    check("the words come at 16 kHz and at a speaking level", w.size == 75 * 320 and 2000 < np.abs(w[4000:-4000]).max() < 12000, f"{w.size}, {np.abs(w).max()}")
+    hit = [t for w, t in over if w == "stop" and at < t < at + 1.2]
+    check("somebody speaks over her: she stops within 1.2 s", bool(hit), str(over))
+
+
+async def test_speaker_side():
+    print("what the speaker does with it")
+    try:
+        from anve_device.main import Device
+        from anve_device.playback import Playback
+    except ImportError as e:
+        print(f"  (left out here: {e})")
+        return
+    did = []
+
+    class Quiet(Playback):
+        async def lower(self, on):
+            self.low = on
+            did.append(("lower", on))
+    p = Quiet("nowhere")
+
+    async def client_send(m):
+        did.append(("send", m["type"]))
+        return True
+    d = types.SimpleNamespace(playback=p, reply_until=time.monotonic() + 9, srv={"cloud": 1, "s": "speaking"}, muted=False, ptt=False,
+                              recording=False, meeting=None, _media_on=lambda: False, stats={"cut_ins": 0}, index=160000, cut=None,
+                              send_from=None, streaming=False, wake_t=0.0, segmenter=types.SimpleNamespace(reset=lambda: None), look=lambda: None,
+                              client=types.SimpleNamespace(send=client_send, take_back=lambda: b"\x05\x00" * 2400))
+    sent = []
+
+    async def send_audio(f):
+        sent.append(f)
+        return True
+    d.client.send_audio, d._spoken = send_audio, lambda words: words[:2] == b"\x07\x00"
+    for name in ("_may_cut_in", "on_cut_in", "_cut_in", "_carry_on", "_not_for_long"):
+        setattr(d, name, getattr(Device, name).__get__(d))
+    answer = (np.arange(24000 * 4) % 3000).astype("<i2").tobytes()
+    p.play(answer)
+    await d.on_cut_in({"do": "lower"})
+    await d.on_cut_in({"do": "back"})
+    check("lower, then back: her voice goes down and up, nothing is sent", did == [("lower", True), ("lower", False)], str(did))
+    did.clear()
+    carry = Device._carry_on
+    d._carry_on = lambda cut: carry(d, cut, 0.3)
+    await d.on_cut_in({"do": "stop", "ago": 0.5})
+    check("stop: silence, the talk goes on, and the words from their beginning are sent",
+          not p.active and ("send", "wake") in did and d.send_from == 160000 - int(0.8 * 16000) and d.streaming, str(did))
+    await asyncio.sleep(0.5)
+    check("nobody was heard: she goes on with her answer, with what came meanwhile", p.active and p._queued >= len(answer) - 100, str(p._queued))
+    p.flush()
+    p.play(answer)
+    d.reply_until = time.monotonic() + 9
+    await d.on_cut_in({"do": "stop", "ago": 0.5})
+    d.cut = None                                              # the person's words arrived (transcript.in)
+    await asyncio.sleep(0.5)
+    check("somebody was heard: the old answer stays gone", not p.active)
+    p.play(answer)
+    d.reply_until = time.monotonic() + 9
+    sent.clear()
+    await d.on_cut_in({"do": "stop", "ago": 0.5, "words": base64.b64encode(b"\x07\x00" * 6400).decode()})
+    check("the person's words from the listener go to ANVE, whole and first", len(sent) == 10 and d.send_from is None, str(len(sent)))
+    await asyncio.sleep(0.5)
+    check("something short was said (\"ruko\"): she stays silent", not p.active)
+    p.play(answer)
+    d.reply_until, d.muted = time.monotonic() + 9, True
+    did.clear()
+    await d.on_cut_in({"do": "stop", "ago": 0.5})
+    check("with the microphone muted nothing stops her", p.active and ("send", "wake") not in did)
+
+
+def main():
+    all_lines = lines()
+    voice = np.concatenate([np.concatenate([q, np.zeros(14000)]) for q in all_lines[1:]] * 6)[:24 * 48000]
+    voice = voice / np.std(voice[np.abs(voice) > 0.01]) * 0.12
+    other = all_lines[0]
+    h = room()
+    test_judge()
+    test_follow(voice, h)
+    test_listener(voice, h, np.interp(np.arange(0, len(other), 0.82), np.arange(len(other)), other))
+    asyncio.run(test_speaker_side())
+    print(f"{ok} of {total} passed")
+    return 0 if ok == total else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

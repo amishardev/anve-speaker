@@ -42,6 +42,14 @@ ANVE reply -> jitter buffer -> echo-cancel sink -> Bluetooth speaker
   echo never arrives at a steady delay (found 22 Dec 2026).
 - `anve_device/led.py`, `ring.py` the LED strip. `tools/` tests and helpers.
 
+**Speaking over ANVE** (`[wake] cut_in = true`; off by default). A small program of its own (`anve_device/cutin.py`)
+records the plain microphone and what goes to the speaker in one stream, takes ANVE's voice out (`follow.py`; it only
+subtracts, so the person stays whole) and listens to what is left with a very small network (`cutin.npz`). At the
+first suspicion her voice goes down by 16 dB; if it still sounds like a person a moment later she stops, the same talk
+goes on, and the person's words are sent from the first one. If it was only a noise she comes back, or takes up her
+answer where she stopped. Nothing is sent or kept to decide this; `cut_in_keep = "<folder>"` keeps 6 s of sound around
+each decision, for tests only. About a third of one core of the Pi 5. Test: `python tools/cutin_test.py`.
+
 ## Install
 
 ```bash

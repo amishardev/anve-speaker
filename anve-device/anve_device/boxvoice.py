@@ -71,6 +71,7 @@ class BoxVoice:
         self._ready_t = 0.0
         self._state = "idle"
         self._drop_sound = False                           # the rest of an answer nobody wants
+        self._dropped: list[bytes] = []                    # ...kept until it is certain that nobody wants it
         self._new_request = True                           # the next `heard` starts a request
         self._last_heard = self._turn_t = 0.0
         self._heard_any = False
@@ -116,6 +117,12 @@ class BoxVoice:
             return True
         return False                                       # text, record.stop, ptt.end, ...
 
+    def take_back(self) -> bytes:
+        """Nobody had spoken after all (cutin.py): the rest of the answer, as far as it came meanwhile.
+        What still comes is heard again."""
+        rest, self._dropped, self._drop_sound = b"".join(self._dropped), [], False
+        return rest
+
     async def send_audio(self, pcm16: bytes) -> bool:
         """One 40 ms microphone frame. Kept until the talk is ready, then sent in order."""
         if self.talk is None or self.talk.ended is not None:
@@ -128,7 +135,7 @@ class BoxVoice:
     async def _open(self, opening: str = ""):
         if self.talk is not None and self.talk.ended is None:
             # woken again inside a talk (talking over ANVE): the same talk goes on
-            self._drop_sound = True
+            self._drop_sound, self._dropped = True, []
             self._new_request = True
             self._turn_t = 0.0
             await self._say_state("listening")
@@ -246,6 +253,8 @@ class BoxVoice:
         await self._emit({"type": "state", "s": s, "cloud": cloud, "rec": 0})
 
     async def _on_sound(self, pcm: bytes):
+        if self._drop_sound and pcm and len(self._dropped) < 3000:
+            self._dropped.append(pcm)
         if self._drop_sound or not pcm:
             return
         if self._think:
