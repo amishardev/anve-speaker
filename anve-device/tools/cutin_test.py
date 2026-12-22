@@ -185,7 +185,7 @@ async def test_speaker_side():
         did.append(("send", m["type"]))
         return True
     d = types.SimpleNamespace(playback=p, reply_until=time.monotonic() + 9, srv={"cloud": 1, "s": "speaking"}, muted=False, ptt=False,
-                              recording=False, meeting=None, _media_on=lambda: False, stats={"cut_ins": 0}, index=160000, cut=None, voiced=100, doubt=0.0, kept_back=[],
+                              recording=False, meeting=None, _media_loud=lambda: False, stats={"cut_ins": 0}, index=160000, cut=None, voiced=100, doubt=0.0, kept_back=[],
                               send_from=None, streaming=False, wake_t=0.0, segmenter=types.SimpleNamespace(reset=lambda: None), look=lambda: None,
                               client=types.SimpleNamespace(send=client_send, take_back=lambda: b"\x05\x00" * 2400))
     sent = []
@@ -240,11 +240,21 @@ async def test_speaker_side():
     await d.on_cut_in({"do": "stop", "ago": 0.4, "words": base64.b64encode(b"\x07\x00" * 6400).decode()})
     check("somebody began as she ended: their words go to ANVE from the first one, once",
           len(sent) == 10 and ("send", "wake") not in did and not d.doubt and not d.kept_back, f"{len(sent)}, {did}")
+    await d.on_cut_in({"do": "lower"})
+    await d.on_cut_in({"do": "stop", "ago": 0.7, "words": base64.b64encode(b"\x07\x00" * 9600).decode()})
+    check("...and only once, however long the listener goes on naming them", len(sent) == 10 and not d.doubt, str(len(sent)))
     d.reply_until, d.streaming = time.monotonic() - 0.1, True
     await d.on_cut_in({"do": "lower"})
     check("somebody begins right after her last word: the microphone waits for the listener", bool(d.doubt))
     await d.on_cut_in({"do": "back"})
     check("...and goes on when it was nothing", not d.doubt)
+    p.play(answer)
+    d.reply_until, d._media_loud = time.monotonic() + 9, lambda: True
+    await d.on_cut_in({"do": "stop", "ago": 0.5})
+    check("music at full volume: nothing stops her", p.active)
+    d._media_loud = lambda: False                             # turned down under the talk, as after every "Hey ANVE"
+    await d.on_cut_in({"do": "stop", "ago": 0.5})
+    check("music turned down under the talk: she can be interrupted", not p.active)
     p.play(answer)
     d.reply_until, d.muted = time.monotonic() + 9, True
     did.clear()

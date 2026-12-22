@@ -57,7 +57,12 @@ _DEV = {
     "स्टोरी": "story", "जोक": "joke", "जोक्स": "joke", "चुटकुला": "chutkula", "चुटकुले": "chutkula",
     "शायरी": "shayari", "कविता": "kavita", "पहेली": "paheli", "खबर": "khabar", "खबरें": "khabar",
     "ख़बर": "khabar", "ख़बरें": "khabar", "ख़बर": "khabar", "ख़बरें": "khabar", "न्यूज़": "news", "न्यूज": "news",
-    "समाचार": "samachar", "निबंध": "nibandh", "मौसम": "mausam", "भाषण": "bhashan", "आगे": "aage",
+    "में": "mein", "मुझे": "mujhe", "मुझको": "mujhe", "मेरेको": "mereko", "लिखो": "likho", "लिख": "likh", "बोलो": "bolo",
+    "बोल": "bol", "बताओ": "batao", "पढ़ो": "padho", "पढ़ो": "padho", "समझाओ": "samjhao", "पर": "par", "पे": "pe", "को": "ko",
+    "हिंदी": "hindi", "हिन्दी": "hindi", "इंग्लिश": "english", "अंग्रेज़ी": "english", "अंग्रेजी": "english", "चलो": "chalo",
+    "एक": "ek", "तीसरा": "teesra", "पहला": "pehla", "हिस्सा": "hissa", "जवाब": "jawab", "जल्दी": "jaldi", "ज़ोर": "zor",
+    "ज़ोर": "zor", "जोर": "zor", "विषय": "topic", "टॉपिक": "topic", "बदलो": "badlo", "बदल": "badal", "एसे": "essay", "ऐसे": "aise",
+    "समाचार": "samachar", "निबंध": "nibandh", "निबन्ध": "nibandh", "मौसम": "mausam", "भाषण": "bhashan", "आगे": "aage",
 }
 _FILL = {"please", "plz", "kindly", "just", "uh", "um", "hmm", "like", "yaar", "bhai", "na", "toh", "ji",
          "zara", "actually", "okay", "ok", "hey", "hi", "hello", "now", "abhi", "ab", "anve", "anvi", "anvay",
@@ -116,6 +121,11 @@ _SUNG = (r"\b(?:gaan[ae]|gan[ae]|songs?|music|radio|jazz|lofi|classical|indie|bh
 _SAID = {"sunao", "suna", "bolo", "chalo", "haan", "tum", "aap", "mujhe", "mereko", "mere", "mera", "hume", "humein", "ek",
          "kaam", "accha", "achha", "acha", "phir", "se", "aur", "bhi", "to", "wahi", "vahi", "wo", "woh", "ye", "yeh",
          "kuch", "koi", "zor", "jaldi", "poora", "pura", "baat"}
+# with one of these before it, "sunao" is not asked of a song
+_NO_NAME = {"mein", "me", "par", "pe", "se", "ko", "ne", "nahi", "nahin", "mat", "na", "likho", "likh", "likhna", "bolo", "bol",
+            "batao", "padho", "padh", "samjhao", "karo", "jaldi", "dheere", "zor", "saaf", "hindi", "english", "short", "detail",
+            "hissa", "part", "line", "point", "teesra", "teesri", "doosri", "pehla", "pehli", "baare", "matlab", "jawab", "answer",
+            "topic", "badal", "badlo", "ruko", "band", "stop"}
 _GENERIC = {"", "music", "song", "songs", "something", "anything", "gaana", "gaane", "gana", "gane", "kuch",
             "koi", "some", "any", "a song", "some music", "kuch gaane", "koi gaana", "kuch bhi", "tunes"}
 
@@ -237,8 +247,9 @@ def _play(t: str, ctx: dict | None = None) -> dict | None:
             not re.search(r"\b(youtube|yt|you tube)\b", t):
         # "sunao" is "tell me" as often as "play": it is music here only when that is plain, or when what
         # comes before it is as short as a name ("Arijit Singh sunao", "Kesariya sunao")
+        # and only as the first thing after "Hey ANVE": in a conversation it is always hers ("talking")
         name = [w for w in _words(q) if w not in _FILL and w not in _SAID]
-        if not name or len(name) > 3 or re.search(_TOLD, q):
+        if (ctx or {}).get("talking") or not name or len(name) > 3 or re.search(_TOLD, q) or set(_words(q)) & _NO_NAME:
             return None
     if re.search(r"\b(podcasts?|episodes?)\b", q) and not re.search(r"\b(youtube|yt|you tube)\b", t):
         own = re.sub(r"\s+", " ", re.sub(_ONCE_MORE, " ", q)).strip(" .?!")

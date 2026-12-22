@@ -149,6 +149,8 @@ class Device:
         self.fillers = skills.Fillers() if cfg["thinking"]["mode"] == "voice" else None
         self.heard = ""                               # this request, as ANVE reports it
         self.offers = nlu.OfferWatch()                # does the next request answer ANVE's offer to play?
+        self.has_spoken = False                       # ANVE has said something in this talk...
+        self.heard_talking = False                    # ...before this request: it is a conversation
         self.heard_offered = False                    # this request does: see _ctx
         self.anve_asked = False                       # ANVE asked something since the last request ("?")
         self.heard_asked = False                      # ...before this request: see _ctx
@@ -304,6 +306,7 @@ class Device:
                 "paused": bool(m and not playing and m.browser.has_media),
                 "episode": bool(m and m.episode.paused is not None and not m.episode.playing),
                 "last": self.last_intent, "age": time.monotonic() - self.last_intent_t,
+                "talking": self.heard_talking,
                 "offered": self.heard_offered, "asked": self.heard_asked}
 
     def _understand(self, text: str) -> dict | None:
@@ -477,12 +480,13 @@ class Device:
                     self._think_task = asyncio.create_task(self._think_aloud())
             elif s == "speaking":
                 self.thinking = self.tool_pending = False
+                self.has_spoken = True
             elif s == "idle":
                 self.thinking = False                 # a pending tool keeps the fillers going
                 if not self.srv["cloud"]:
                     self.job_running = False          # the talk is over: its working layer goes with it
                 self.offers.idle()
-                self.anve_asked = False
+                self.anve_asked = self.has_spoken = False
                 if self.media and self.media.ducked:
                     asyncio.create_task(self._unduck_when_quiet())
             if m.get("rec"):
@@ -534,6 +538,7 @@ class Device:
                     # kept with them past the talk's end; the offer is answered once they speak
                     self.heard_offered = self.offers.person_starts()
                     self.heard_asked, self.anve_asked = self.anve_asked, False
+                    self.heard_talking = self.has_spoken
                 self.heard += str(m.get("text") or "")
                 if self.media:
                     if not self.holding and (COMMAND_LIKE.match(self.heard)
@@ -1056,9 +1061,11 @@ class Device:
     # ---------- somebody speaks while ANVE speaks (cutin.py) ----------
 
     def _may_cut_in(self) -> bool:
-        """Is this a moment in which a person may simply speak over ANVE? While her answer plays in a talk."""
+        """Is this a moment in which a person may simply speak over ANVE? While her answer plays in a talk, also
+        with music turned down under it: the listener takes out all that goes to the speaker. (Until 22 Dec 2026
+        any music switched it off. A song opened by mistake then made her deaf to "ruko" for the whole talk.)"""
         return bool(time.monotonic() < self.reply_until and self.playback.active and self.srv.get("cloud")
-                    and not (self.muted or self.ptt or self.recording or self.meeting or self._media_on()))
+                    and not (self.muted or self.ptt or self.recording or self.meeting or self._media_loud()))
 
     async def on_cut_in(self, word: dict):
         do = word.get("do")
@@ -1082,6 +1089,7 @@ class Device:
         """Somebody began while she was ending, and it became certain only after her last word: nothing is left to
         stop, but the beginning of their sentence must not be lost ("Shall I go on?" "Haan!")."""
         self.doubt, self.kept_back = 0.0, []                   # the words go up to this moment
+        self.reply_until = 0.0                                 # once: the listener goes on naming the same person
         log.info("somebody began as the answer ended: their words from the first one (%.1f s)", len(words) / 32000)
         for i in range(0, len(words) - FRAME * 2 + 1, FRAME * 2):
             await self.client.send_audio(words[i:i + FRAME * 2])

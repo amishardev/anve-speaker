@@ -24,7 +24,8 @@ GAPS = (0.7, 0.8, 1.0, 1.5, 2.0, 3.0)  # seconds until one more call is opened; 
 
 async def dial(url: str, timeout: float) -> socket.socket:
     """A connected socket to the url's host, for websockets' `sock`. Raises OSError as soon
-    as every address has said no, and TimeoutError when nobody answered in `timeout` s."""
+    as every address has said no and no call is still silent, and TimeoutError when nobody
+    answered in `timeout` s."""
     parts = urlsplit(url)
     port = parts.port or (443 if parts.scheme in ("wss", "https") else 80)
     loop = asyncio.get_running_loop()
@@ -33,32 +34,35 @@ async def dial(url: str, timeout: float) -> socket.socket:
     async with asyncio.timeout_at(end):
         places = await loop.getaddrinfo(parts.hostname, port, type=socket.SOCK_STREAM)
     waiting: dict[asyncio.Task, tuple] = {}
+    said_no: set[tuple] = set()
     no: Exception | None = None
-    opened = 0
+    opened, next_at = 0, began
     try:
-        while places or waiting:
-            now = loop.time()
-            if now >= end:
-                break
-            if places:
-                place = places[opened % len(places)]
+        while places and (now := loop.time()) < end:
+            if now >= next_at:
+                fresh = [place for place in places if place not in said_no] or places
+                place = fresh[opened % len(fresh)]
+                said_no.discard(place)
                 waiting[asyncio.create_task(_call(place))] = place
+                next_at = now + GAPS[min(opened, len(GAPS) - 1)]
                 opened += 1
-            until = min(end, now + GAPS[min(max(opened, 1), len(GAPS)) - 1]) if places else end
-            while waiting and loop.time() < until:
-                done, _ = await asyncio.wait(waiting, timeout=until - loop.time(), return_when=asyncio.FIRST_COMPLETED)
-                refused = False
-                for call in done:
-                    place = waiting.pop(call)
-                    if call.exception() is None:
-                        waiting = {**waiting, **{other: place for other in done if other is not call}}
-                        if opened > 1:
-                            log.info("the cloud answered after %.1f s, with %d calls opened", loop.time() - began, opened)
-                        return call.result()
-                    no, refused = call.exception(), True
-                    places = [p for p in places if p != place]
-                if refused:
-                    break  # the next address at once, if there is one
+            done, _ = await asyncio.wait(
+                waiting, timeout=max(0.0, min(next_at, end) - loop.time()), return_when=asyncio.FIRST_COMPLETED
+            )
+            answered = [call for call in done if call.exception() is None]
+            if answered:
+                if opened > 1:
+                    log.info("the cloud answered after %.1f s, with %d calls opened", loop.time() - began, opened)
+                del waiting[answered[0]]
+                return answered[0].result()
+            for call in done:
+                no = call.exception()
+                said_no.add(waiting.pop(call))
+            if done and not said_no.issuperset(places):
+                next_at = loop.time()  # the next address at once
+            elif not waiting:
+                break  # every address has said no, and nobody is still silent
+            # else: a call is still silent. A new one may get through, at the usual gaps
     finally:
         for call in waiting:
             call.add_done_callback(_hang_up)
