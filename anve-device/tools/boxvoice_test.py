@@ -217,6 +217,14 @@ async def main():
 
     t = await talk_with([voice] * 10)
     made = len(FakeTalk.made)
+    FakeTalk.refusals[:] = [{"type": "ended", "reason": "quiet", "text": "", "seconds": 7}]
+    t.line_breaks()                                           # on her goodbye ("chup raho"): the cloud says it again
+    await asyncio.sleep(0.6)
+    check("the talk had ended when the line broke: it ends here too, quietly",
+          len(FakeTalk.made) == made + 1 and states()[-1] == "idle" and not [x for x in got if x["type"] == "notice"])
+
+    t = await talk_with([voice] * 10)
+    made = len(FakeTalk.made)
     bv._leaving = True                                        # muted just as the line broke
     t.line_breaks()
     await asyncio.sleep(0.3)
