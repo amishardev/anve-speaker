@@ -141,6 +141,41 @@ def test_listener(x, h, other):
     o = other[:int(2.5 * 48000)] * 0.08 / np.std(other[np.abs(other) > 0.01])        # a person at -22 dBFS
     z[int(at * 48000):int(at * 48000) + len(o)] += o
     over, _ = words(z)
+    # a microphone that keeps time, but whose sound has small gaps (the virtual speaker): left alone, it works
+    gaps, g = z.copy(), np.random.default_rng(5)
+    for i in np.cumsum(g.integers(20000, 90000, 60)):
+        gaps[i:i + 256] = 0
+    e, got = C.Listener(C.Net(net), clock=False), []
+    for i in range(0, len(x) - 959, 960):
+        w = e.feed(gaps[i:i + 960] * 32767, x[i:i + 960] * 32767)
+        if w:
+            got.append((w, round(i / 48000, 2)))
+    check("a healthy microphone with small gaps is left alone: still heard over her", np.median(e.took) > 12
+          and any(w == "stop" and at < t < at + 1.2 for w, t in got) and not any(w == "stop" and t < at for w, t in got),
+          f"{np.median(e.took):.0f} dB, {got[:6]}")
+    # the box is moved while she speaks: another room, and 8 dB louder at the microphone
+    moved, there = y.copy(), 21.0
+    moved[5 * 48000:] = (played(x, room(9)) * 2.5 + np.random.default_rng(4).standard_normal(len(x)) * 10 ** (-62 / 20))[5 * 48000:]
+    moved[int(there * 48000):int(there * 48000) + len(o)] += o * 2.5
+    e, got = C.Listener(C.Net(net), clock=False), []
+    for i in range(0, len(x) - 959, 960):
+        w = e.feed(moved[i:i + 960] * 32767, x[i:i + 960] * 32767)
+        if w == "stop":
+            got.append(round(i / 48000, 2))
+    check("the box is moved while she speaks: the new room is learnt, and a person is heard over her again",
+          any(there < t < there + 1.2 for t in got) and not [t for t in got if 9 < t < there],
+          f"{np.median(e.took[-300:]):.0f} dB, {[(q[1], round(q[0], 1)) for q in e.follow.log]}, {got}")
+    # she speaks so softly that the room's noise hides her: little can be taken away, and little is left of her
+    noisy = np.random.default_rng(6).standard_normal(len(x) + 5 * 48000) * 10 ** (-42 / 20)
+    m, s = noisy.copy(), np.concatenate([np.zeros(5 * 48000), x])
+    m[5 * 48000:] += (z - y) + y * 10 ** (-24 / 20)
+    e, got = C.Listener(C.Net(net), clock=False), []
+    for i in range(0, len(s) - 959, 960):
+        w = e.feed(m[i:i + 960] * 32767, s[i:i + 960] * 32767)
+        if w == "stop":
+            got.append(round(i / 48000 - 5, 2))
+    check("she speaks softly in a noisy room: a person is still heard over her", any(at < t < at + 1.2 for t in got)
+          and not [t for t in got if t < at], f"{np.median(e.took):.0f} dB, {got}")
     # somebody asks (-22 dBFS), she answers; then a voice across the room, or the same person again
     ask = np.zeros(5 * 48000)
     ask[48000:48000 + len(o)] = o
@@ -186,6 +221,7 @@ async def test_speaker_side():
         return True
     d = types.SimpleNamespace(playback=p, reply_until=time.monotonic() + 9, srv={"cloud": 1, "s": "speaking"}, muted=False, ptt=False,
                               recording=False, meeting=None, _media_loud=lambda: False, stats={"cut_ins": 0}, index=160000, cut=None, voiced=100, doubt=0.0, kept_back=[],
+                              mistakes=[], deaf_until=0.0,
                               send_from=None, streaming=False, wake_t=0.0, segmenter=types.SimpleNamespace(reset=lambda: None), look=lambda: None,
                               client=types.SimpleNamespace(send=client_send, take_back=lambda: b"\x05\x00" * 2400))
     sent = []
@@ -209,6 +245,12 @@ async def test_speaker_side():
           not p.active and ("send", "wake") in did and d.send_from == 160000 - int(0.8 * 16000) and d.streaming, str(did))
     await asyncio.sleep(0.5)
     check("nobody was heard: she goes on with her answer, with what came meanwhile", p.active and p._queued >= len(answer) - 100, str(p._queued))
+    check("one mistake: she can be interrupted again at once", d._may_cut_in())
+    await d.on_cut_in({"do": "stop", "ago": 0.5})
+    await asyncio.sleep(0.5)
+    check("a second one in the same answer: she speaks on, and is not stopped for some seconds",
+          p.active and not d._may_cut_in() and d.deaf_until > time.monotonic() + 5)
+    d.deaf_until, d.mistakes = 0.0, []
     p.flush()
     p.play(answer)
     d.reply_until = time.monotonic() + 9

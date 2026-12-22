@@ -87,11 +87,14 @@ class Device:
                              on_state=self.on_devices, on_loaded=self.on_canceller,
                              clock_repair=a["mic_clock_repair"])
         self.capture = Capture(EchoCancel.SOURCE)
-        self.cutin = CutIn(self.on_cut_in, str(state_dir()), w["cut_in_keep"] or None) if w["cut_in"] else None
+        self.cutin = CutIn(self.on_cut_in, str(state_dir()), w["cut_in_keep"] or None,
+                           clock=bool(a["mic_clock_repair"])) if w["cut_in"] else None
         self.cut: dict | None = None                  # an answer just cut off, until it is certain that somebody spoke
         self.voiced = 0                               # frames with speech in them so far (40 ms each)
         self.doubt = 0.0                              # when the listener last thought somebody began over her voice
         self.kept_back: list = []                     # the microphone since her answer ended, until it has decided
+        self.mistakes: list[float] = []               # when she had stopped, and nobody had spoken
+        self.deaf_until = 0.0                         # ...twice in a short time: she speaks on until then
         self.playback = Playback(EchoCancel.SINK, jitter_ms=a["jitter_ms"],
                                  tail_ms=a["output_tail_ms"])
         self.agc = Agc(a["agc_target_db"], a["agc_max_gain_db"])
@@ -1064,7 +1067,7 @@ class Device:
         """Is this a moment in which a person may simply speak over ANVE? While her answer plays in a talk, also
         with music turned down under it: the listener takes out all that goes to the speaker. (Until 22 Dec 2026
         any music switched it off. A song opened by mistake then made her deaf to "ruko" for the whole talk.)"""
-        return bool(time.monotonic() < self.reply_until and self.playback.active and self.srv.get("cloud")
+        return bool(self.deaf_until < time.monotonic() < self.reply_until and self.playback.active and self.srv.get("cloud")
                     and not (self.muted or self.ptt or self.recording or self.meeting or self._media_loud()))
 
     async def on_cut_in(self, word: dict):
@@ -1136,6 +1139,10 @@ class Device:
         rest = cut["rest"] + self.client.take_back()
         if len(rest) > 48000 * 1.2 and not self.playback.active:   # half a second of it had been heard already
             log.info("nobody had spoken: going on with the answer (%.1f s of it left)", len(rest) / 48000)
+            now = time.monotonic()
+            self.mistakes = [t for t in self.mistakes if now - t < 40] + [now]
+            if len(self.mistakes) >= 2:                        # something is wrong with the listening just now
+                self.deaf_until = now + 8.0
             self.playback.play(rest)
             self.reply_until = time.monotonic() + self.playback.remaining()
             self.look()

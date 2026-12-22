@@ -133,15 +133,29 @@ class Judge:
         return None
 
 
+class NoFault:
+    """In place of a MicClock, for a microphone that keeps time (`[audio] mic_clock_repair = false`). On the virtual
+    speaker, whose sound has small gaps just like that fault, the repair broke a healthy microphone (22 Dec 2026)."""
+
+    made = np.zeros(0, bool)
+
+    def feed(self, mic: np.ndarray) -> np.ndarray:
+        self.made = np.zeros(len(mic), bool)
+        return mic
+
+
 class Listener:
     """The whole chain for 20 ms at a time: 960 samples of the plain microphone and of what was
     sent to the speaker (48 kHz, int16 values). `feed` returns what the judge says, if anything."""
 
     READY = 20                                  # steps after she begins before anything is believed (0.4 s)
     NEAR = 12.0                                 # dB: who is this much quieter than the person who asked is not talking to her
+    GONE = 8.0                                  # dB of her voice taken away: enough to believe what is left...
+    HUSH = 6.0                                  # ...and so is a leftover this close (dB) to the room without anybody
+    LOST_FOR, AGAIN = 400, 1000                 # hardly ever enough in 8 s of her voice: learn anew, at most every 20 s
 
-    def __init__(self, net: Net, beat: float | None = None, room: dict | None = None):
-        self.clock = MicClock(period=beat, look=2)
+    def __init__(self, net: Net, beat: float | None = None, room: dict | None = None, clock: bool = True):
+        self.clock = MicClock(period=beat, look=2) if clock else NoFault()
         self.sent, self.mic = Front(), Front()
         self.follow, self.features, self.net, self.judge = Follow(room), Features(), net, Judge()
         self.flags = np.zeros(156, bool)
@@ -152,13 +166,32 @@ class Listener:
         self.before: list[float] = []           # how loud the room was in the last 6 s without her (dB)
         self.asked: float | None = None         # ...and the voice in it: the person she is answering
         self.loud = [-120.0] * 12               # what is left now, the last 0.24 s (dB)
-        self.took: list[float] = []             # dB taken away, one value per loud step
+        self.took: list[float] = []             # dB taken away, one value for each step in which she is played
+        self.enough: list[bool] = []            # ...and whether that was enough
+        self.fine: list[bool] = []              # ...the same without the moments in which somebody else spoke too
+        self.anew = -10 ** 6                    # the step in which the room was last learnt anew
+        self.hush = -60.0                       # how loud the room is when nobody speaks (dB)
         self.clean = [np.zeros(STEP)] * 125     # what was left of the last 2.5 s: the person's words, whole
 
     @property
     def able(self) -> bool:
-        """Only while her voice is really being taken out may anything that is left be believed."""
-        return len(self.took) >= 50 and float(np.median(self.took[-150:])) > 8.0
+        """Only while hardly anything of her is left may what is left be believed."""
+        return len(self.fine) >= 50 and float(np.mean(self.fine)) >= 0.5
+
+    @property
+    def lost(self) -> bool:
+        """Hardly anything is taken away any more, whatever the reason. It does not mend by itself: with so much left
+        over, nothing seems odd to the follower (seen on 22 Dec 2026, after a clock repair that was not needed). A
+        person speaking over her spoils only some of the moments: she stops."""
+        return len(self.enough) >= self.LOST_FOR and float(np.mean(self.enough)) < 0.2 and self.k - self.anew > self.AGAIN
+
+    def _learn_anew(self):
+        """The room, from nothing. Not the microphone's clock: that takes 10 to 20 s to be found, and while it is
+        being found hardly anything can be taken away either."""
+        log = [*self.follow.log, (self.k * 0.02, "lost, learning the room anew", 0.0, float(np.median(self.took[-200:])))]
+        self.follow = Follow()
+        self.follow.log = log
+        self.took, self.enough, self.fine, self.anew = [], [], [], self.k
 
     @property
     def speaking(self) -> bool:
@@ -189,14 +222,23 @@ class Listener:
                 self.began = self.k
                 self.net.reset()
                 if len(self.before) >= 100:     # a softer voice takes over within a few answers
+                    self.hush = float(np.percentile(self.before, 20))
                     self.asked = max(float(np.percentile(self.before, 95)), (self.asked or -120.0) - 3.0)
             self.spoke = self.k
         elif self.k - self.spoke > 100:
             self.p = 0.0
             return "back" if self.judge.drop() else None
         self.p = self.net.feed(self.features.feed(left, hers, b * ~made, expect))
-        if self.follow.her and not self.follow.odd:
-            self.took = (self.took + [10 * np.log10((np.mean(b * b) + 1e-9) / (np.mean(left * left) + 1e-9))])[-3000:]
+        if np.mean(a * a) > 3e-6:               # she is being played, and loud enough to say something (-55 dBFS)
+            gone = 10 * np.log10((np.mean(b * b) + 1e-12) / (np.mean(left * left) + 1e-12))
+            self.took = (self.took + [gone])[-3000:]
+            ok = bool(gone > self.GONE or self.loud[-1] < self.hush + self.HUSH)
+            self.enough = (self.enough + [ok])[-self.LOST_FOR:]
+            if ok or not self.follow.odd:       # what is odd may be a person, and says nothing about her
+                self.fine = (self.fine + [ok])[-150:]
+            if self.lost:
+                self._learn_anew()
+                return "back" if self.judge.drop() else None
         if not self.near:
             self.p = min(self.p, 0.5)
         # judged until 0.9 s after her last sound: people often begin right there
@@ -273,7 +315,7 @@ class Memory:
             log.warning("the room could not be kept in %s", self.path)
 
 
-def run(mic: str, speaker: str, net: str, state: str | None, keep: str | None) -> int:
+def run(mic: str, speaker: str, net: str, state: str | None, keep: str | None, clock: bool = False) -> int:
     record = subprocess.Popen(
         ["pw-record", "--raw", "--rate", "48000", "--channels", "2", "--channel-map", "FL,FR",
          "--format", "s16", "--latency", "20ms", "--target", "0", "-P",
@@ -282,8 +324,8 @@ def run(mic: str, speaker: str, net: str, state: str | None, keep: str | None) -
         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, preexec_fn=_end_with_me)
     folder = Path(state) if state else None
     memory = Memory(str(folder / "cutin-room.npz") if folder else None, mic, speaker)
-    beat = Beat(str(folder / "mic-beat.json") if folder else None).get(mic)
-    ears = Listener(Net(net), beat, memory.get())
+    beat = Beat(str(folder / "mic-beat.json") if folder else None).get(mic) if clock else None
+    ears = Listener(Net(net), beat, memory.get(), clock)
     tape: list[bytes] = []                      # the last 6 s, only with --keep
     kept_at, count = None, {"lower": 0, "stop": 0, "back": 0}
     fd, have, busy, steps, told, silent = record.stdout.fileno(), b"", 0.0, 0, time.monotonic(), 0
@@ -327,7 +369,7 @@ def run(mic: str, speaker: str, net: str, state: str | None, keep: str | None) -
                     tape = (tape + [piece])[-300:]
                     if kept_at == ears.k:
                         _tape(keep, tape)
-                if was and not ears.speaking:
+                if was and not ears.speaking and np.mean(ears.enough or [0]) > 0.6:     # never a room that takes nothing away
                     memory.put(ears.follow.room())
             for entry in ears.follow.log:
                 log.info("her voice at the microphone: %s, %.1f ms late (%.2f)", entry[1], entry[2], entry[3])
@@ -361,11 +403,12 @@ def main() -> int:
     ap.add_argument("--net", default=str(Path(__file__).with_name("cutin.npz")))
     ap.add_argument("--state", default=None, help="the folder that keeps the room and the microphone's beat")
     ap.add_argument("--keep", default=None, help="for tests: keep 6 s of sound around each decision here")
+    ap.add_argument("--mic-clock", action="store_true", help="the microphone's clock is wrong ([audio] mic_clock_repair)")
     a = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s", stream=sys.stderr)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     try:
-        return run(a.mic, a.speaker, a.net, a.state, a.keep)
+        return run(a.mic, a.speaker, a.net, a.state, a.keep, a.mic_clock)
     except (KeyboardInterrupt, BrokenPipeError):
         return 0
 
@@ -378,8 +421,8 @@ class CutIn:
     `on_word({"do": "lower" | "stop" | "back", "ago": seconds since the person began, ...})`; with
     "stop" come the person's `words` so far (16 kHz PCM16, base64)."""
 
-    def __init__(self, on_word, state: str | None = None, keep: str | None = None):
-        self.on_word, self.state, self.keep = on_word, state, keep
+    def __init__(self, on_word, state: str | None = None, keep: str | None = None, clock: bool = False):
+        self.on_word, self.state, self.keep, self.clock = on_word, state, keep, clock
         self._task = self._proc = None
 
     async def start(self, mic: str, speaker: str):
@@ -400,6 +443,7 @@ class CutIn:
 
     async def _run(self, mic: str, speaker: str):
         more = [a for k, v in (("--state", self.state), ("--keep", self.keep)) if v for a in (k, v)]
+        more += ["--mic-clock"] if self.clock else []
         while True:
             self._proc = p = await asyncio.create_subprocess_exec(
                 sys.executable, "-m", "anve_device.cutin", "--mic", mic, "--speaker", speaker, *more,
