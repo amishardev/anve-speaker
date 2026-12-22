@@ -50,6 +50,20 @@ goes on, and the person's words are sent from the first one. If it was only a no
 answer where she stopped. Nothing is sent or kept to decide this; `cut_in_keep = "<folder>"` keeps 6 s of sound around
 each decision, for tests only. About a third of one core of the Pi 5. Test: `python tools/cutin_test.py`.
 
+Only a voice at most 12 dB softer than the person who asked counts (`Listener.NEAR`), so a colleague across the room does
+not stop her. Words said just as she ends are passed on whole. If she does not stop, look at these first (each happened
+on a real box on 22 Dec 2026):
+
+- **Too loud at the microphone.** Her voice should arrive at about -17 dBFS. At -4 dBFS the microphone is overloaded and
+  nobody can be heard over her: turn `speaker_volume` down (0.70 to 0.35 there) or move the microphone away.
+- **The box was moved.** It learns the room from about 12 s of her voice and keeps it in `cutin-room.npz` in the state
+  folder. The log says "her voice goes down by N dB": 15 or more is good, 5 is hopeless.
+- **The request was taken by a local skill.** "Sunao" is music only when it sounds like music (`nlu.py`).
+
+**A network that loses calls.** `anvebox_agent/cloud/dial.py` opens a second line after 0.7 s and uses the first that is
+answered. On a campus network 28 of 40 lines opened before, 40 of 40 with it. A wake is given up after 8 s, not 3, and a
+line that dies in the middle of a talk ends it within 14 s.
+
 ## Install
 
 ```bash
