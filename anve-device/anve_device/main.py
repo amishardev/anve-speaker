@@ -89,6 +89,7 @@ class Device:
         self.capture = Capture(EchoCancel.SOURCE)
         self.cutin = CutIn(self.on_cut_in, str(state_dir()), w["cut_in_keep"] or None) if w["cut_in"] else None
         self.cut: dict | None = None                  # an answer just cut off, until it is certain that somebody spoke
+        self.voiced = 0                               # frames with speech in them so far (40 ms each)
         self.playback = Playback(EchoCancel.SINK, jitter_ms=a["jitter_ms"],
                                  tail_ms=a["output_tail_ms"])
         self.agc = Agc(a["agc_target_db"], a["agc_max_gain_db"])
@@ -729,6 +730,7 @@ class Device:
         async for raw in self.capture.frames():
             prob = self.vad.feed(raw)                 # judged before any gain is applied
             speech = prob >= 0.5
+            self.voiced += speech
             # the uplink frame comes out 2 frames (80 ms) late, with its gate decided
             # with hindsight; the spotter gets this frame now, ungated
             # music turned down underneath a request: only frames that stand clearly above
@@ -1076,12 +1078,19 @@ class Device:
         self.look()
         asyncio.create_task(self._carry_on(cut))
 
-    async def _carry_on(self, cut: dict, wait_s: float = 3.0):
+    async def _carry_on(self, cut: dict, wait_s: float = 3.0, settle_s: float = 0.5):
         """It was a noise, and nobody was heard after it: she takes up her answer where she stopped. After
-        something that sounded like speech she stays silent, also when ANVE made nothing of it ("ruko")."""
+        something that sounded like speech she stays silent, also when ANVE made nothing of it ("ruko").
+        The box listens for itself: what ANVE understood comes only seconds after a long sentence, and on
+        22 Dec 2026 she played the end of her old answer over the person's question."""
         if await asyncio.to_thread(self._spoken, cut["words"]):
             return
-        await asyncio.sleep(wait_s)
+        await asyncio.sleep(settle_s)                          # her last words have left the room by then
+        before, end = self.voiced, time.monotonic() + wait_s - settle_s
+        while time.monotonic() < end:
+            if self.voiced - before >= 5:                      # 0.2 s of speech: they are talking
+                return
+            await asyncio.sleep(0.1)
         if self.cut is not cut or not self.srv.get("cloud") or not hasattr(self.client, "take_back"):
             return
         self.cut = None
@@ -1094,13 +1103,13 @@ class Device:
 
     @staticmethod
     def _spoken(words: bytes) -> bool:
-        """Is there speech in it (a quarter of a second or more)? The box's own speech detector decides."""
+        """Is there speech in it (a sixth of a second or more)? The box's own speech detector decides."""
         if not words:
             return False
         vad, n = SileroVAD(), 0
         for i in range(0, len(words) - 1023, 1024):
             n += vad.feed(words[i:i + 1024]) >= 0.5
-        return n >= 8
+        return n >= 5
 
     async def open_talk(self, opening: str):
         """The cloud's `listen` (protocol 2): a talk in which ANVE speaks first, such as

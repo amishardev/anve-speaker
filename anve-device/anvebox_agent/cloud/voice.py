@@ -40,6 +40,9 @@ IN_RATE = 16_000  # the box's microphone, as the cloud takes it
 OUT_RATE = 24_000  # ANVE's voice, as the cloud sends it
 PIECE_MAX = 32_000  # bytes of sound in one message: one second at 16 kHz
 REFUSED = (4400, 4401)  # the cloud turned the box away (the reason says why)
+PING_S = 5.0  # how often the box asks whether the line is still there...
+PONG_S = 8.0  # ...and how long it waits for the answer
+DROPPED = "The internet connection dropped. Please say Hey ANVE again."  # the box says this out loud
 
 
 def voice_url(cloud_url: str) -> str:
@@ -103,7 +106,11 @@ class VoiceTalk:
         when the talk couldn't start ("refused", "unreachable", "failed") or
         the connection dropped ("dropped")."""
         try:
-            async with connect(self.url, open_timeout=self.open_timeout, ping_interval=None, max_size=2**20) as ws:
+            # The box asks "are you still there?" itself. A Wi-Fi that drops the line without a word (a phone
+            # hotspot, a campus sign-in) left a speaker deaf for 2 min 44 s on 22 Dec 2026: it still thought
+            # ANVE was speaking, so not even its wake word was heard, until the system gave the line up.
+            async with connect(self.url, open_timeout=self.open_timeout, ping_interval=PING_S, ping_timeout=PONG_S,
+                               max_size=2**20) as ws:
                 self._ws = ws
                 first = json.loads(await asyncio.wait_for(ws.recv(), self.open_timeout))
                 if not isinstance(first, dict):
@@ -147,12 +154,13 @@ class VoiceTalk:
                 # The cloud says why in plain words (as on the box link): log it, act on the code.
                 log.warning("the cloud refused the voice talk (%s: %s)", code, reason)
                 return self._finish(_ended("refused", reason, code=code))
-            return self._finish(_ended("dropped", f"the connection closed ({code})"))
+            log.warning("the connection of the voice talk was lost (%s)", code)
+            return self._finish(_ended("dropped", DROPPED))
         except (OSError, asyncio.TimeoutError, InvalidHandshake, InvalidURI, ValueError) as error:
             return self._finish(_ended("unreachable", f"can't reach the cloud ({type(error).__name__})"))
         finally:
             self._ws = None
-        return self._finish(_ended("dropped", "the connection closed"))
+        return self._finish(_ended("dropped", DROPPED))
 
     async def send_sound(self, piece: bytes) -> bool:
         """One piece of the microphone: 16 kHz mono 16-bit PCM, 20 ms to 1 s of

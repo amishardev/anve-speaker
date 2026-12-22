@@ -258,6 +258,9 @@ class Follow:
         h = irfft(self.W if self.kept is None else self.kept, axis=1)[:, :STEP].ravel()
         h[1000:] = 0
         reach = int(min(reach, self.when[-1] - 2 * TAPS))             # nothing can come before it was sent
+        if reach < 8:
+            self.louder = 1.0
+            return 0, 0.0, 0.0
         x = self._sent(np.arange(self.n - size - reach - ROOM + 1, self.n + reach) - self.when[-1])
         m = 1 << int(np.ceil(np.log2(x.size)))
         y = irfft(rfft(x, m) * rfft(h, m), m)[ROOM - 1:x.size]

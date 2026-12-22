@@ -170,7 +170,7 @@ async def test_speaker_side():
         did.append(("send", m["type"]))
         return True
     d = types.SimpleNamespace(playback=p, reply_until=time.monotonic() + 9, srv={"cloud": 1, "s": "speaking"}, muted=False, ptt=False,
-                              recording=False, meeting=None, _media_on=lambda: False, stats={"cut_ins": 0}, index=160000, cut=None,
+                              recording=False, meeting=None, _media_on=lambda: False, stats={"cut_ins": 0}, index=160000, cut=None, voiced=100,
                               send_from=None, streaming=False, wake_t=0.0, segmenter=types.SimpleNamespace(reset=lambda: None), look=lambda: None,
                               client=types.SimpleNamespace(send=client_send, take_back=lambda: b"\x05\x00" * 2400))
     sent = []
@@ -188,7 +188,7 @@ async def test_speaker_side():
     check("lower, then back: her voice goes down and up, nothing is sent", did == [("lower", True), ("lower", False)], str(did))
     did.clear()
     carry = Device._carry_on
-    d._carry_on = lambda cut: carry(d, cut, 0.3)
+    d._carry_on = lambda cut: carry(d, cut, 0.3, 0.05)
     await d.on_cut_in({"do": "stop", "ago": 0.5})
     check("stop: silence, the talk goes on, and the words from their beginning are sent",
           not p.active and ("send", "wake") in did and d.send_from == 160000 - int(0.8 * 16000) and d.streaming, str(did))
@@ -201,6 +201,13 @@ async def test_speaker_side():
     d.cut = None                                              # the person's words arrived (transcript.in)
     await asyncio.sleep(0.5)
     check("somebody was heard: the old answer stays gone", not p.active)
+    p.play(answer)
+    d.reply_until = time.monotonic() + 9
+    await d.on_cut_in({"do": "stop", "ago": 0.5})
+    await asyncio.sleep(0.15)
+    d.voiced += 6                                             # the box hears speech; ANVE's words are not there yet
+    await asyncio.sleep(0.4)
+    check("somebody is still talking and ANVE hasn't understood it yet: the old answer stays gone", not p.active)
     p.play(answer)
     d.reply_until = time.monotonic() + 9
     sent.clear()

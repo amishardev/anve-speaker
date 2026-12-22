@@ -53,6 +53,11 @@ _DEV = {
     "हाँ": "haan", "हां": "haan", "जी": "ji", "ठीक": "theek", "ज़रूर": "zaroor", "जरूर": "zaroor",
     "बिल्कुल": "bilkul", "पॉडकास्ट": "podcast", "एपिसोड": "episode", "मेरा": "mera", "मेरी": "meri",
     "मेरे": "mere", "हमारा": "hamara", "वाला": "wala", "वाली": "wali", "वो": "woh", "वह": "woh", "कल": "kal",
+    "कहानी": "kahani", "कहानियाँ": "kahani", "कहानियां": "kahani", "किस्सा": "kissa", "किस्से": "kissa",
+    "स्टोरी": "story", "जोक": "joke", "जोक्स": "joke", "चुटकुला": "chutkula", "चुटकुले": "chutkula",
+    "शायरी": "shayari", "कविता": "kavita", "पहेली": "paheli", "खबर": "khabar", "खबरें": "khabar",
+    "ख़बर": "khabar", "ख़बरें": "khabar", "ख़बर": "khabar", "ख़बरें": "khabar", "न्यूज़": "news", "न्यूज": "news",
+    "समाचार": "samachar", "निबंध": "nibandh", "मौसम": "mausam", "भाषण": "bhashan", "आगे": "aage",
 }
 _FILL = {"please", "plz", "kindly", "just", "uh", "um", "hmm", "like", "yaar", "bhai", "na", "toh", "ji",
          "zara", "actually", "okay", "ok", "hey", "hi", "hello", "now", "abhi", "ab", "anve", "anvi", "anvay",
@@ -101,6 +106,11 @@ _ONCE_MORE = (r"\b(?:shuru se|starting|from the (?:start|beginning|top)|from sta
               r"continue|start)\b")
 _NO_WORDS = {"no", "nope", "nah", "not", "don't", "dont", "nahi", "nahii", "nahin", "mat"}
 _MUSIC_WORDS = r"\b(?:gaana|gaane|gana|gane|song|songs|music|radio|jazz|lofi|classical|indie)\b"
+# "Ek kahani sunao", "koi joke sunao", "aaj ki khabar sunao", "aage sunao": told, not played. ANVE tells
+# these herself; until 22 Dec 2026 they were searched on YouTube. "Kahani chalao", "YouTube pe kahani
+# sunao" and "gaana sunao" still play.
+_TOLD = (r"\b(?:kahani(?:yan?|yaan)?|kissa|kisse|story|stories|jokes?|chutkul[ae]|shayari|shayri|kavita(?:yen)?|poems?|paheli|"
+         r"riddles?|khabar(?:en|ein)?|khabren|news|samachar|nibandh|essay|mausam|weather|bhashan|speech|aage)\b")
 _GENERIC = {"", "music", "song", "songs", "something", "anything", "gaana", "gaane", "gana", "gane", "kuch",
             "koi", "some", "any", "a song", "some music", "kuch gaane", "koi gaana", "kuch bhi", "tunes"}
 
@@ -218,12 +228,16 @@ def _play(t: str, ctx: dict | None = None) -> dict | None:
                        r"please|thoda|sa)\b", " ", q)
     if q is None:
         return None
+    if re.search(r"\bsuna(?:o| do)?\b", t) and re.search(_TOLD, q) and \
+            not re.search(_MUSIC_WORDS, t) and not re.search(r"\b(youtube|yt|you tube)\b", t):
+        return None
     if re.search(r"\b(podcasts?|episodes?)\b", q) and not re.search(r"\b(youtube|yt|you tube)\b", t):
         own = re.sub(r"\s+", " ", re.sub(_ONCE_MORE, " ", q)).strip(" .?!")
         if re.search(_MINE, q) or re.fullmatch(_OWN_EPISODE, own) or \
                 re.search(r"\b\w+ (?:wala|wali|wale) (?:podcasts?|episodes?)\b", t):
             return None    # one ANVE made for the person (the ANVE Box cloud's podcasts): ANVE plays it
     q = re.sub(r"\b(on|in|from) (youtube|yt|you tube|the internet|web)\b", " ", q)
+    q = re.sub(r"\b(youtube|yt|you tube) (pe|par|pr|se)\b", " ", q)            # "YouTube pe kahani"
     q = re.sub(r"[.?!]", " ", q)
     q = re.sub(r"\b(please|for me|right now|now|yaar|na|zara|if you can|thanks|thank you)\s*$", " ", q)
     q = re.sub(r"\s+", " ", q).strip(" -'")

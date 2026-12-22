@@ -173,6 +173,7 @@ class Playback:
         self._gen = 0
         self.level = 0.0                      # 0..1, of what is being played now
         self.low = False                      # her voice is down for a moment
+        self._turning: asyncio.Task | None = None     # ...and the volume is being changed
         self._recent = bytearray()            # what was accepted since this answer began (see cut)
 
     def start(self):
@@ -206,13 +207,26 @@ class Playback:
         if on == self.low:
             return
         self.low = on
-        try:
-            p = await asyncio.create_subprocess_exec(
-                "pw-cli", "s", self.NODE, "Props", "{ volume: %.2f }" % (self.LOW if on else 1.0),
-                stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
-            await asyncio.wait_for(p.wait(), 2)
-        except Exception as e:                               # noqa: BLE001
-            log.warning("her volume could not be changed (%s)", type(e).__name__)
+        # not waited for: the listener's "stop" may be right behind it, and pw-cli hangs when the
+        # answer has just ended and its stream is gone (seen on the box, 22 Dec 2026)
+        if self._turning is None or self._turning.done():
+            self._turning = asyncio.create_task(self._turn())
+
+    async def _turn(self):
+        """Brings the stream's volume to what is wanted last."""
+        done = None
+        while done != self.low:
+            done, p = self.low, None
+            try:
+                p = await asyncio.create_subprocess_exec(
+                    "pw-cli", "s", self.NODE, "Props", "{ volume: %.2f }" % (self.LOW if done else 1.0),
+                    stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
+                await asyncio.wait_for(p.wait(), 1)
+            except Exception as e:                           # noqa: BLE001
+                if p and p.returncode is None:
+                    p.kill()
+                if self._proc is not None:                   # she is speaking: it should have worked
+                    log.warning("her volume could not be changed (%s)", type(e).__name__)
 
     def cut(self, back_s: float = 0.5) -> bytes:
         """Stop sound now, as `flush`, and give back what had not been heard yet, from `back_s`
