@@ -81,7 +81,8 @@ class Device:
                                  speak=s["speak"], codec=s["codec"], on_json=self.on_json,
                                  on_audio=self.on_audio, on_link=self.on_link)
         self.ec = EchoCancel(a["mic"], a["speaker"], noise_suppression=a["noise_suppression"],
-                             on_state=self.on_devices, on_loaded=self.on_canceller)
+                             on_state=self.on_devices, on_loaded=self.on_canceller,
+                             clock_repair=a["mic_clock_repair"])
         self.capture = Capture(EchoCancel.SOURCE)
         self.playback = Playback(EchoCancel.SINK, jitter_ms=a["jitter_ms"],
                                  tail_ms=a["output_tail_ms"])

@@ -2,11 +2,14 @@
 playback path with its jitter buffer and instant flush, and the device's earcons."""
 import asyncio
 import logging
+import sys
 import time
 
 import numpy as np
 
+from . import micrepair
 from .audio import find_node
+from .ident import state_dir
 
 log = logging.getLogger("anve.audio")
 
@@ -23,17 +26,22 @@ class EchoCancel:
 
     The module is loaded by a `pw-cli -m load-module` child, with the two devices resolved
     by name at that moment. When a device disappears or comes back, it is reloaded.
-    `on_state(mic_ok, speaker_ok)` reports what is present."""
+    `on_state(mic_ok, speaker_ok)` reports what is present.
+
+    `clock_repair`: the microphone's own clock is wrong (the iBall 360Meet X drops 5.3 ms of
+    sound every 1.76 s), so the canceller listens to a corrected copy of it, made by
+    micrepair.py. If that cannot start, it listens to the microphone as it is."""
 
     SINK, SOURCE = "anve_ec_sink", "anve_ec_source"
 
     def __init__(self, mic_match: str, speaker_match: str, *, noise_suppression: bool = True,
-                 on_state=None, on_loaded=None):
+                 on_state=None, on_loaded=None, clock_repair: bool = False):
         self.mic_match, self.speaker_match = mic_match, speaker_match
         self.ns, self.on_state, self.on_loaded = noise_suppression, on_state, on_loaded
         self.mic = self.speaker = None
         self.ready = asyncio.Event()
-        self._proc = None
+        self.clock_repair = clock_repair
+        self._proc = self._repair = None
         self._closed = False
 
     def _args(self) -> str:
@@ -57,7 +65,8 @@ class EchoCancel:
             mic = await asyncio.to_thread(find_node, "Audio/Source", self.mic_match)
             spk = await asyncio.to_thread(find_node, "Audio/Sink", self.speaker_match)
             now = (mic, spk)
-            alive = self._proc is not None and self._proc.returncode is None
+            alive = (self._proc is not None and self._proc.returncode is None
+                     and (self._repair is None or self._repair.returncode is None))
             if now != last or (mic and spk and not alive):
                 last = now
                 await self._unload()
@@ -65,6 +74,8 @@ class EchoCancel:
                     await self.on_state(bool(mic), bool(spk))
                 if mic and spk:
                     self.mic, self.speaker = mic, spk
+                    if self.clock_repair:
+                        self.mic = await self._corrected(mic)
                     self._proc = await asyncio.create_subprocess_exec(
                         "pw-cli", "-m", "load-module", "libpipewire-module-echo-cancel",
                         self._args(), stdin=asyncio.subprocess.DEVNULL,
@@ -73,7 +84,7 @@ class EchoCancel:
                     await asyncio.sleep(1.5)
                     if self._proc.returncode is None:
                         log.info("echo canceller loaded: mic %s -> speaker %s (noise "
-                                 "suppression %s)", mic, spk, "on" if self.ns else "off")
+                                 "suppression %s)", self.mic, spk, "on" if self.ns else "off")
                         self.ready.set()
                         if self.on_loaded:
                             await self.on_loaded()
@@ -86,15 +97,42 @@ class EchoCancel:
                                 "ok" if spk else f"matching '{self.speaker_match}' not found")
             await asyncio.sleep(3)
 
-    async def _unload(self):
-        self.ready.clear()
-        p, self._proc = self._proc, None
+    async def _corrected(self, mic: str) -> str:
+        """Starts the clock repair for `mic`; the name of the corrected microphone, or `mic`
+        itself if it does not come up within 4 s."""
+        try:
+            keep = str(state_dir() / "mic-beat.json")
+        except OSError:
+            keep = ""
+        self._repair = await asyncio.create_subprocess_exec(
+            sys.executable, "-m", "anve_device.micrepair", "--mic", mic, "--state", keep,
+            stdin=asyncio.subprocess.DEVNULL)
+        for _ in range(20):
+            await asyncio.sleep(0.2)
+            if self._repair.returncode is not None:
+                break
+            if await asyncio.to_thread(find_node, "Audio/Source", micrepair.NODE):
+                return micrepair.NODE
+        log.warning("the microphone's clock repair did not start; using the microphone as it is")
+        await self._stop(self._repair)
+        self._repair = None
+        return mic
+
+    @staticmethod
+    async def _stop(p):
         if p and p.returncode is None:
             p.terminate()
             try:
                 await asyncio.wait_for(p.wait(), 2)
             except asyncio.TimeoutError:
                 p.kill()
+
+    async def _unload(self):
+        self.ready.clear()
+        p, self._proc = self._proc, None
+        await self._stop(p)
+        p, self._repair = self._repair, None
+        await self._stop(p)
         # a module left behind by an earlier run of this program
         k = await asyncio.create_subprocess_exec(
             "pkill", "-f", "pw-cli -m load-module libpipewire-module-echo-cancel",

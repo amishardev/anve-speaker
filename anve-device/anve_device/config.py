@@ -22,6 +22,7 @@ DEFAULTS = {
         "bluetooth_mac": "",         # if the speaker is Bluetooth: reconnect to this address
         "speaker_volume": 0.40,      # above this the microphone clips on this hardware
         "noise_suppression": True,   # WebRTC NS inside the echo canceller
+        "mic_clock_repair": False,   # correct a microphone whose clock is wrong (micrepair.py)
         "agc_target_db": -18.0,
         "agc_max_gain_db": 15.0,
         "jitter_ms": 80,

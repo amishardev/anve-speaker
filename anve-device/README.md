@@ -36,6 +36,10 @@ ANVE reply -> jitter buffer -> echo-cancel sink -> Bluetooth speaker
   runs), playback with jitter buffer and instant flush, earcons.
 - `anve_device/wake.py` "Hey ANVE" and spoken "stop", on the device.
 - `anve_device/dsp.py` gain control. `anve_device/main.py` ties it together.
+- `anve_device/micrepair.py` and `micclock.py` put a microphone with a wrong clock back on true
+  time before the echo canceller hears it (`[audio] mic_clock_repair`, off by default). The iBall
+  360Meet X needs it: it runs about 0.3 % fast and drops 5.3 ms of sound every 1.76 s, so the
+  echo never arrives at a steady delay (found 22 Dec 2026).
 - `anve_device/led.py`, `ring.py` the LED strip. `tools/` tests and helpers.
 
 ## Install
@@ -154,6 +158,8 @@ reloads the echo canceller when the microphone or the speaker comes back.
 .venv/bin/python tools/mock_server.py --port 8765 --key anve_dev_mock   # a stand-in server
 .venv/bin/python -m anve_device.main --url ws://127.0.0.1:8765/api/assistant/ws --key-file <file>
 python3 tools/erle_test.py --speech recordings/ref_speech.wav          # echo return loss
+.venv/bin/python tools/micclock_test.py             # the clock repair on made-up sound (20 checks, about a minute)
+.venv/bin/python tools/micrepair_test.py            # how it is hooked in (18 checks)
 ```
 
 The mock is not the platform: it has no model and answers with a fixed recording.

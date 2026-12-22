@@ -15,6 +15,7 @@ speaker = "SoundDrum"    # part of the speaker's PipeWire name
 bluetooth_mac = "AA:BB:CC:DD:EE:FF"   # the device keeps this Bluetooth speaker connected
 speaker_volume = 0.40    # measured: above 0.40 the microphone clips and echo cancelling degrades
 noise_suppression = true
+mic_clock_repair = false # true: put a microphone with a wrong clock back on true time (the iBall 360Meet X needs it)
 agc_target_db = -18.0
 agc_max_gain_db = 15.0
 
