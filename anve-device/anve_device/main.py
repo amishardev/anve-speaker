@@ -1396,10 +1396,11 @@ class Device:
     async def ticker(self):
         while True:
             await asyncio.sleep(0.2)
-            # a wake the server never answered (no `state listening` within 3 s): stop
-            # streaming rather than keep uploading the room
+            # a wake the server never answered (no `state listening` within 8 s): stop
+            # streaming rather than keep uploading the room. 8, not 3: on a network that loses
+            # calls the line may need its third or fourth one (anvebox_agent/cloud/dial.py)
             if self.streaming and self.srv["s"] != "listening" and \
-                    time.monotonic() - self.wake_t > 3.0:
+                    time.monotonic() - self.wake_t > 8.0:
                 log.warning("the server did not start listening after the wake; stopped streaming")
                 self.streaming, self.send_from = False, None
                 self.playback.play(tone(EARCONS["end"]))      # audible "that went nowhere"

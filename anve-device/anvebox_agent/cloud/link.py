@@ -21,6 +21,7 @@ from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed, InvalidHandshake, InvalidURI
 
 from ..identity import Identity
+from .dial import dial
 
 log = logging.getLogger("anvebox.link")
 
@@ -222,8 +223,10 @@ class WebSocketLink:
         "ended" (it was up), "failed", or "registered" (the cloud didn't know
         the box, and it has now been registered)."""
         try:
+            line = await dial(self.url, self.t.open_timeout)
             async with connect(
                 self.url,
+                sock=line,
                 open_timeout=self.t.open_timeout,
                 ping_interval=None,  # protocol 1 has its own ping and pong
                 close_timeout=2,

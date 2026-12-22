@@ -34,6 +34,7 @@ from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed, InvalidHandshake, InvalidURI
 
 from ..identity import Identity
+from .dial import dial
 
 log = logging.getLogger("anvebox.meeting")
 
@@ -162,7 +163,8 @@ class MeetingRecording:
     async def _connect(self) -> dict | None:
         """One connection: the "ended" message, or None to try again."""
         try:
-            async with connect(self.url, open_timeout=self.open_timeout, ping_interval=20, max_size=2**20) as ws:
+            line = await dial(self.url, self.open_timeout)
+            async with connect(self.url, sock=line, open_timeout=self.open_timeout, ping_interval=20, max_size=2**20) as ws:
                 first = json.loads(await asyncio.wait_for(ws.recv(), self.open_timeout))
                 nonce = first.get("nonce") if isinstance(first, dict) else None
                 if not isinstance(first, dict) or first.get("type") != "challenge" or not isinstance(nonce, str):
