@@ -111,6 +111,11 @@ _MUSIC_WORDS = r"\b(?:gaana|gaane|gana|gane|song|songs|music|radio|jazz|lofi|cla
 # sunao" and "gaana sunao" still play.
 _TOLD = (r"\b(?:kahani(?:yan?|yaan)?|kissa|kisse|story|stories|jokes?|chutkul[ae]|shayari|shayri|kavita(?:yen)?|poems?|paheli|"
          r"riddles?|khabar(?:en|ein)?|khabren|news|samachar|nibandh|essay|mausam|weather|bhashan|speech|aage)\b")
+_SUNG = (r"\b(?:gaan[ae]|gan[ae]|songs?|music|radio|jazz|lofi|classical|indie|bhajan|aarti|chalisa|mantra|qawwali|ghazal|"
+         r"raag|remix|album|playlist|dhun|lori|podcasts?|episodes?)\b")
+_SAID = {"sunao", "suna", "bolo", "chalo", "haan", "tum", "aap", "mujhe", "mereko", "mere", "mera", "hume", "humein", "ek",
+         "kaam", "accha", "achha", "acha", "phir", "se", "aur", "bhi", "to", "wahi", "vahi", "wo", "woh", "ye", "yeh",
+         "kuch", "koi", "zor", "jaldi", "poora", "pura", "baat"}
 _GENERIC = {"", "music", "song", "songs", "something", "anything", "gaana", "gaane", "gana", "gane", "kuch",
             "koi", "some", "any", "a song", "some music", "kuch gaane", "koi gaana", "kuch bhi", "tunes"}
 
@@ -228,9 +233,13 @@ def _play(t: str, ctx: dict | None = None) -> dict | None:
                        r"please|thoda|sa)\b", " ", q)
     if q is None:
         return None
-    if re.search(r"\bsuna(?:o| do)?\b", t) and re.search(_TOLD, q) and \
-            not re.search(_MUSIC_WORDS, t) and not re.search(r"\b(youtube|yt|you tube)\b", t):
-        return None
+    if re.search(r"\bsuna(?:o| do)?\b", t) and not re.search(_SUNG, t) and \
+            not re.search(r"\b(youtube|yt|you tube)\b", t):
+        # "sunao" is "tell me" as often as "play": it is music here only when that is plain, or when what
+        # comes before it is as short as a name ("Arijit Singh sunao", "Kesariya sunao")
+        name = [w for w in _words(q) if w not in _FILL and w not in _SAID]
+        if not name or len(name) > 3 or re.search(_TOLD, q):
+            return None
     if re.search(r"\b(podcasts?|episodes?)\b", q) and not re.search(r"\b(youtube|yt|you tube)\b", t):
         own = re.sub(r"\s+", " ", re.sub(_ONCE_MORE, " ", q)).strip(" .?!")
         if re.search(_MINE, q) or re.fullmatch(_OWN_EPISODE, own) or \
