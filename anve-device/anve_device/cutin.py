@@ -199,7 +199,8 @@ class Listener:
             self.took = (self.took + [10 * np.log10((np.mean(b * b) + 1e-9) / (np.mean(left * left) + 1e-9))])[-3000:]
         if not self.near:
             self.p = min(self.p, 0.5)
-        if not self.speaking or self.k - self.began < self.READY or not self.able:
+        # judged until 0.9 s after her last sound: people often begin right there
+        if self.k - self.spoke >= 45 or self.k - self.began < self.READY or not self.able:
             return "back" if self.judge.drop() else None
         if self.p < 0.3 and self.judge.since is None:
             self.since = self.k

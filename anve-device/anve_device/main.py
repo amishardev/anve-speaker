@@ -90,6 +90,8 @@ class Device:
         self.cutin = CutIn(self.on_cut_in, str(state_dir()), w["cut_in_keep"] or None) if w["cut_in"] else None
         self.cut: dict | None = None                  # an answer just cut off, until it is certain that somebody spoke
         self.voiced = 0                               # frames with speech in them so far (40 ms each)
+        self.doubt = 0.0                              # when the listener last thought somebody began over her voice
+        self.kept_back: list = []                     # the microphone since her answer ended, until it has decided
         self.playback = Playback(EchoCancel.SINK, jitter_ms=a["jitter_ms"],
                                  tail_ms=a["output_tail_ms"])
         self.agc = Agc(a["agc_target_db"], a["agc_max_gain_db"])
@@ -782,6 +784,18 @@ class Device:
                     # with no frames it once sat in "listening" for 2.5 minutes.
                     await self.client.send_audio(SILENCE)
                     continue
+                if self.cutin and (self.doubt or now - self.reply_until < 0.35):
+                    # somebody may have begun just as she was ending: in a moment the listener is certain, and has
+                    # their words from the first one (see _late); nothing goes out until then
+                    if not self.doubt or now - self.doubt < 1.2:
+                        self.kept_back.append((frame, voiced, quiet))
+                        continue
+                    self.doubt = 0.0
+                if self.kept_back:
+                    kept, self.kept_back = self.kept_back, []
+                    for f, v, q in kept:
+                        for out in self.turn.feed(f, v, q):
+                            await self.client.send_audio(out)
                 if self.send_from is not None:
                     await self._send_backlog()
                 else:
@@ -1049,12 +1063,29 @@ class Device:
     async def on_cut_in(self, word: dict):
         do = word.get("do")
         if do == "stop" and self._may_cut_in():
+            self.doubt, self.kept_back = 0.0, []
             await self._cut_in(float(word.get("ago") or 0.5), base64.b64decode(word.get("words") or ""))
         elif do == "lower" and self._may_cut_in():
+            self.doubt = time.monotonic()
             await self.playback.lower(True)
             asyncio.create_task(self._not_for_long())
+        elif do == "lower" and self.streaming and time.monotonic() - self.reply_until < 0.35:
+            self.doubt = time.monotonic()                      # her last word is just over
+        elif do == "stop" and self.doubt and self.streaming:
+            await self._late(base64.b64decode(word.get("words") or ""))
         else:
+            if do == "back":
+                self.doubt = 0.0
             await self.playback.lower(False)
+
+    async def _late(self, words: bytes):
+        """Somebody began while she was ending, and it became certain only after her last word: nothing is left to
+        stop, but the beginning of their sentence must not be lost ("Shall I go on?" "Haan!")."""
+        self.doubt, self.kept_back = 0.0, []                   # the words go up to this moment
+        log.info("somebody began as the answer ended: their words from the first one (%.1f s)", len(words) / 32000)
+        for i in range(0, len(words) - FRAME * 2 + 1, FRAME * 2):
+            await self.client.send_audio(words[i:i + FRAME * 2])
+        await self.playback.lower(False)
 
     async def _not_for_long(self):
         """Her voice never stays down: the listener decides within half a second."""
@@ -1095,7 +1126,7 @@ class Device:
             return
         self.cut = None
         rest = cut["rest"] + self.client.take_back()
-        if rest and not self.playback.active:
+        if len(rest) > 48000 * 1.2 and not self.playback.active:   # half a second of it had been heard already
             log.info("nobody had spoken: going on with the answer (%.1f s of it left)", len(rest) / 48000)
             self.playback.play(rest)
             self.reply_until = time.monotonic() + self.playback.remaining()
