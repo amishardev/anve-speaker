@@ -223,7 +223,7 @@ class WebSocketLink:
         "ended" (it was up), "failed", or "registered" (the cloud didn't know
         the box, and it has now been registered)."""
         try:
-            line = await dial(self.url, self.t.open_timeout)
+            line = await dial(self.url, self.t.open_timeout, 30)  # a broken one is noticed in 30 s, not 90
             async with connect(
                 self.url,
                 sock=line,

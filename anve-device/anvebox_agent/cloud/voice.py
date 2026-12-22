@@ -43,6 +43,7 @@ PIECE_MAX = 32_000  # bytes of sound in one message: one second at 16 kHz
 REFUSED = (4400, 4401)  # the cloud turned the box away (the reason says why)
 PING_S = 5.0  # how often the box asks whether the line is still there...
 PONG_S = 8.0  # ...and how long it waits for the answer
+DEAD_S = 4.0  # the system gives the line up sooner, when nothing the box sent is acknowledged for so long (D266)
 DROPPED = "The internet connection dropped. Please say Hey ANVE again."  # the box says this out loud
 
 
@@ -88,12 +89,17 @@ class VoiceTalk:
         open_timeout: float = 15.0,
         notice: str | None = None,
         opening: str | None = None,
+        again: str | None = None,
     ) -> None:
         """notice: the job the cloud asked this box to tell (notice.show, D101):
-        ANVE then says how it ended first, before the person speaks."""
+        ANVE then says how it ended first, before the person speaks.
+        again (D266): this talk takes the place of one whose line has broken.
+        "words" when the box sends the person's last, unanswered words once
+        more, "listening" when there are none."""
         self.url = voice_url(cloud_url)
         self.notice = notice
         self.opening = opening  # protocol 2: the token from the cloud's `listen`, so ANVE speaks first
+        self.again = again
         self.identity = identity
         self.on_sound = on_sound
         self.on_event = on_event
@@ -110,7 +116,7 @@ class VoiceTalk:
             # The box asks "are you still there?" itself. A Wi-Fi that drops the line without a word (a phone
             # hotspot, a campus sign-in) left a speaker deaf for 2 min 44 s on 22 Dec 2026: it still thought
             # ANVE was speaking, so not even its wake word was heard, until the system gave the line up.
-            line = await dial(self.url, self.open_timeout)
+            line = await dial(self.url, self.open_timeout, DEAD_S)
             async with connect(self.url, sock=line, open_timeout=self.open_timeout, ping_interval=PING_S,
                                ping_timeout=PONG_S, close_timeout=1.0, max_size=2**20) as ws:
                 self._ws = ws
@@ -132,6 +138,8 @@ class VoiceTalk:
                     hello["notice"] = self.notice
                 if self.opening is not None:
                     hello["opening"] = self.opening
+                if self.again is not None:
+                    hello["again"] = self.again
                 await ws.send(json.dumps(hello))
                 async for message in ws:
                     if isinstance(message, bytes):

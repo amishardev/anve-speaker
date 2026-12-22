@@ -22,10 +22,11 @@ log = logging.getLogger("anvebox.dial")
 GAPS = (0.7, 0.8, 1.0, 1.5, 2.0, 3.0)  # seconds until one more call is opened; the last one repeats
 
 
-async def dial(url: str, timeout: float) -> socket.socket:
+async def dial(url: str, timeout: float, dead_after: float | None = None) -> socket.socket:
     """A connected socket to the url's host, for websockets' `sock`. Raises OSError as soon
     as every address has said no and no call is still silent, and TimeoutError when nobody
-    answered in `timeout` s."""
+    answered in `timeout` s. `dead_after`: how long the line may stay without any answer
+    from the other end before the system gives it up (see _watch_over)."""
     parts = urlsplit(url)
     port = parts.port or (443 if parts.scheme in ("wss", "https") else 80)
     loop = asyncio.get_running_loop()
@@ -54,7 +55,10 @@ async def dial(url: str, timeout: float) -> socket.socket:
                 if opened > 1:
                     log.info("the cloud answered after %.1f s, with %d calls opened", loop.time() - began, opened)
                 del waiting[answered[0]]
-                return answered[0].result()
+                line = answered[0].result()
+                if dead_after:
+                    _watch_over(line, dead_after)
+                return line
             for call in done:
                 no = call.exception()
                 said_no.add(waiting.pop(call))
@@ -80,6 +84,25 @@ async def _call(place: tuple) -> socket.socket:
     except BaseException:
         sock.close()
         raise
+
+
+def _watch_over(line: socket.socket, dead_after: float) -> None:
+    """The network that loses calls also breaks open lines, for good and without a word (several
+    an hour on 22 Dec 2026). The system knows it first: what it sent is no longer acknowledged.
+    So it asks a quiet line now and then, and closes one that stays silent for `dead_after`
+    seconds. Where a setting is missing (Windows has no such limit), the caller's own pings
+    find out later."""
+    for level, name, value in (
+        (socket.SOL_SOCKET, "SO_KEEPALIVE", 1),
+        (socket.IPPROTO_TCP, "TCP_KEEPIDLE", max(1, round(dead_after / 3))),
+        (socket.IPPROTO_TCP, "TCP_KEEPINTVL", max(1, round(dead_after / 6))),
+        (socket.IPPROTO_TCP, "TCP_USER_TIMEOUT", round(dead_after * 1000)),
+    ):
+        if hasattr(socket, name):
+            try:
+                line.setsockopt(level, getattr(socket, name), value)
+            except OSError:
+                log.debug("this system doesn't take %s", name)
 
 
 def _hang_up(call: asyncio.Task) -> None:

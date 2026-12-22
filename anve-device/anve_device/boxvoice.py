@@ -37,6 +37,9 @@ What the old platform did and this cloud does not, so the speaker does it:
     of ANVE's answer is thrown away here and the talk is hung up. Gemini needs no message.
   * Typed turns (`text`) do not exist: `send` returns False for them and `can_type` is
     False, so the speaker says its own lines itself.
+  * A line that breaks in the middle of a talk (a phone's hotspot, a campus network: several an
+    hour on 22 Dec 2026) is called again quietly for `AGAIN_S`, and what the person said and ANVE
+    had not answered yet is sent once more. Only if that fails is the person told.
 
 Never logged: the identity, and what was said (the speaker's rule: numbers and states only).
 """
@@ -45,11 +48,21 @@ import logging
 import time
 from collections import deque
 
+import numpy as np
+
 from anvebox_agent.cloud.voice import VoiceTalk
 
 log = logging.getLogger("anve.boxvoice")
 FRAME_S = 0.04
 AHEAD_S = 1.5                      # how far ahead of the clock the microphone may be sent
+AGAIN_S = 20.0                     # how long a talk whose line broke is called again
+KEPT = 375                         # frames (15 s) of the person's words kept until ANVE answers them
+VOICE = 330                        # a frame this loud has a voice in it (-40 dBFS; the speaker brings one to about -18)
+
+
+def _loud(frame: bytes) -> bool:
+    x = np.frombuffer(frame, dtype="<i2").astype(np.float32)
+    return x.size > 0 and float(np.sqrt(np.mean(x * x))) > VOICE
 
 
 class BoxVoice:
@@ -66,7 +79,10 @@ class BoxVoice:
         self.sessions_opened = 0
         self.talk = None
         self._task = self._pump = self._watch = self._think = None
-        self._q: deque = deque(maxlen=250)                 # 10 s of microphone waiting to go
+        self._q: deque = deque(maxlen=500)                 # 20 s of microphone waiting to go
+        self._said: deque = deque(maxlen=KEPT)             # what went since ANVE last answered: did it arrive?
+        self._leaving = False                              # the talk is being ended from here
+        self._cut_off = False                              # a broken line cut her answer off
         self._sent_s = 0.0
         self._ready_t = 0.0
         self._state = "idle"
@@ -141,24 +157,54 @@ class BoxVoice:
             await self._say_state("listening")
             return
         self._q.clear()
+        self._said.clear()
+        self._leaving = self._cut_off = False
+        if not self._call(**({"opening": opening} if opening else {})):
+            return False
+        self._task = asyncio.create_task(self._run_talk(self.talk))
+
+    def _call(self, **extra) -> bool:
+        """One call to the cloud; the talk on it takes what is in `_q` as soon as it is ready."""
         self._sent_s, self._ready_t = 0.0, 0.0
         self._drop_sound, self._new_request, self._heard_any = False, True, False
         self._last_heard = self._turn_t = 0.0
         self._cloud_ends = False
         try:
-            extra = {"opening": opening} if opening else {}
             talk = self._factory(self.cloud, self.identity, on_sound=self._on_sound, on_event=self._on_event, **extra)
         except TypeError:
-            log.warning("this copy of the team's anvebox_agent is older than protocol 2: copy it again")
+            log.warning("this copy of the team's anvebox_agent doesn't know %s: copy it again", ", ".join(extra))
             return False
         self.sessions_opened += 1
         self.talk = talk
         self._opened_t = time.monotonic()
-        self._task = asyncio.create_task(self._run_talk(self.talk))
         self._pump = asyncio.create_task(self._pump_mic(self.talk))
         self._watch = asyncio.create_task(self._watch_talk(self.talk))
+        return True
+
+    async def _call_again(self, wait_s: float) -> bool:
+        """The line broke. The same talk goes on over a new one (the cloud keeps the conversation), and the
+        person need not do anything: what they said last, and ANVE had not answered yet, goes first."""
+        for task in (self._pump, self._watch, self._think):
+            if task:
+                task.cancel()
+        said, voiced = list(self._said), []
+        self._said.clear()
+        voiced = [i for i, frame in enumerate(said) if _loud(frame)]
+        if len(voiced) >= 5:                               # 0.2 s of a voice; less is not a word
+            self._q = deque([*said[max(0, voiced[0] - 5):], *self._q], maxlen=self._q.maxlen)
+        if self._state == "speaking":
+            self._cut_off = True                           # what has arrived of her answer still plays
+            await self._say_state("listening")
+        if wait_s:
+            await asyncio.sleep(wait_s)
+        again = "words" if sum(map(_loud, list(self._q))) >= 5 else "listening"
+        if self._leaving or not self._call(again=again):
+            return False
+        log.info("calling again (%s)", "with the words ANVE had not answered" if again == "words" else "nothing was left unanswered")
+        return True
 
     async def _hang_up(self):
+        self._leaving = True
         talk = self.talk
         if talk is not None and talk.ended is None:
             try:
@@ -167,13 +213,27 @@ class BoxVoice:
                 pass
 
     async def _run_talk(self, talk):
-        try:
-            ended = await talk.run()
-        except Exception as e:                               # noqa: BLE001
-            log.exception("the voice talk failed")
-            ended = {"type": "ended", "reason": "failed", "text": type(e).__name__, "seconds": 0}
-        if self.talk is not talk:
-            return
+        until, lost = 0.0, {}
+        while True:
+            try:
+                ended = await talk.run()
+            except Exception as e:                           # noqa: BLE001
+                log.exception("the voice talk failed")
+                ended = {"type": "ended", "reason": "failed", "text": type(e).__name__, "seconds": 0}
+            if self.talk is not talk:
+                return
+            now, reason = time.monotonic(), str(ended.get("reason") or "")
+            broke = reason == "dropped" and talk.ready.is_set()
+            if broke and not self._leaving:
+                log.info("the line broke in the middle of the talk")
+                until, lost = now + AGAIN_S, ended
+            elif not until or reason not in ("dropped", "unreachable", "failed", "busy"):
+                break
+            # "busy": the cloud has not let go of the talk on the broken line yet
+            if self._leaving or now >= until or not await self._call_again(0.0 if broke else 1.0):
+                ended = lost
+                break
+            talk = self.talk
         reason, text = str(ended.get("reason") or ""), str(ended.get("text") or "")
         log.info("talk over: %s after %s s%s", reason, ended.get("seconds", 0),
                  " (never became ready)" if not talk.ready.is_set() else "")
@@ -206,6 +266,8 @@ class BoxVoice:
                     await asyncio.sleep(min(0.2, ahead - AHEAD_S))
                     continue
                 frame = self._q.popleft()
+                if frame.strip(b"\0"):
+                    self._said.append(frame)
                 if not await talk.send_sound(frame):
                     return
                 self._sent_s += len(frame) / 32000
@@ -257,6 +319,7 @@ class BoxVoice:
             self._dropped.append(pcm)
         if self._drop_sound or not pcm:
             return
+        self._said.clear()                                 # she answers: what was said has arrived
         if self._think:
             self._think.cancel()
         if self._state != "speaking":
@@ -284,6 +347,11 @@ class BoxVoice:
             log.info("ANVE is listening (%.1f s after the wake word; this talk may last %s s)",
                      self._ready_t - self._opened_t, ev.get("limit"))
             await self._say_state("listening")
+            if self._leaving:                              # muted or stopped while the call was on its way
+                await self.talk.end()
+            elif self._cut_off:
+                self._cut_off = False
+                await self._emit({"type": "earcon", "kind": "chime"})   # her answer broke off: "I am here again"
         elif t == "heard":
             self._last_heard, self._heard_any = time.monotonic(), True
             self._turn_t = 0.0
@@ -301,6 +369,7 @@ class BoxVoice:
             await self._emit({"type": "stop_audio"})
             await self._say_state("listening")
         elif t == "turn":
+            self._said.clear()
             self._drop_sound = False
             self._new_request = True
             self._turn_t = time.monotonic()

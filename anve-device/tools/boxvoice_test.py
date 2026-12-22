@@ -16,14 +16,18 @@ FRAME = bytes(1280)
 
 class FakeTalk:
     """Opens after 0.3 s; the test then plays the cloud's part through `cloud()`."""
-    made = []
+    made, refusals = [], []
 
-    def __init__(self, cloud, identity, *, on_sound=None, on_event=None):
-        self.on_sound, self.on_event = on_sound, on_event
+    def __init__(self, cloud, identity, *, on_sound=None, on_event=None, again=None):
+        self.on_sound, self.on_event, self.again = on_sound, on_event, again
         self.ready, self.ended, self.sent, self.hung_up = asyncio.Event(), None, [], False
         self._done = asyncio.Event()
-        self.refuse = None
+        self.refuse, self.broken = FakeTalk.refusals.pop(0) if FakeTalk.refusals else None, False
         FakeTalk.made.append(self)
+
+    def line_breaks(self):
+        self.broken = True
+        self._done.set()
 
     async def run(self):
         await asyncio.sleep(0.3)
@@ -33,6 +37,9 @@ class FakeTalk:
         self.ready.set()
         await self.on_event({"type": "ready", "limit": 600})
         await self._done.wait()
+        if self.broken:                                     # the line: no message from the cloud, nothing
+            self.ended = {"type": "ended", "reason": "dropped", "text": "The internet connection dropped.", "seconds": 0}
+            return self.ended
         self.ended = {"type": "ended", "reason": "hung_up", "text": "", "seconds": 3}
         await self.on_event(self.ended)
         return self.ended
@@ -149,6 +156,71 @@ async def main():
     notice = [m for m in got if m["type"] == "notice"]
     check("a refusal with words for the person becomes a spoken notice, then idle",
           len(notice) == 1 and notice[0]["announce"] and states()[-1] == "idle")
+
+    # a line that breaks in the middle of a talk (22 Dec 2026)
+    from anve_device import boxvoice as module
+    voice = (b"\x00\x10" + b"\x00\xf0") * 320            # a loud frame
+
+    async def talk_with(words=(), quiet_first=3):
+        got.clear(); sound.clear()
+        await bv.send({"type": "wake"})
+        t = FakeTalk.made[-1]
+        await asyncio.sleep(0.4)
+        for f in [FRAME] * quiet_first + list(words):
+            await bv.send_audio(f)
+        await asyncio.sleep(0.15)
+        return t
+
+    t = await talk_with([voice] * 10)
+    t.line_breaks()
+    await asyncio.sleep(0.05)
+    await bv.send_audio(voice)                                # still speaking while it is called again
+    await asyncio.sleep(0.6)
+    n = FakeTalk.made[-1]
+    check("the line breaks before ANVE answers: the box calls again and says the words once more",
+          n is not t and n.again == "words" and n.sent.count(voice) == 11)
+    check("...without a word to the person, and it never stops listening",
+          not [m for m in got if m["type"] == "notice"] and "idle" not in states() and states()[-1] == "listening")
+    await n.on_event({"type": "heard", "text": "two plus two"})
+    await n.on_sound(b"\x01\x00" * 100)
+    n.line_breaks()                                           # now in the middle of her answer
+    await asyncio.sleep(0.5)
+    m = FakeTalk.made[-1]
+    check("it breaks in the middle of her answer: called again, nothing is said twice",
+          m is not n and m.again == "listening" and voice not in m.sent)
+    check("...and a chime says that she is there again", {"type": "earcon", "kind": "chime"} in got and states()[-1] == "listening")
+    await bv.send({"type": "interrupt"})
+    await asyncio.sleep(0.1)
+    check("the end of it is an ordinary end", states()[-1] == "idle" and not [x for x in got if x["type"] == "notice"])
+
+    t = await talk_with([voice] * 10)
+    FakeTalk.refusals[:] = [{"type": "ended", "reason": "busy", "text": "ANVE is busy right now.", "seconds": 0},
+                            {"type": "ended", "reason": "unreachable", "text": "can't reach the cloud", "seconds": 0}]
+    t.line_breaks()
+    await asyncio.sleep(3.6)
+    n = FakeTalk.made[-1]
+    check("busy, then unreachable: it goes on calling, and the words are still there",
+          n.ready.is_set() and n.again == "words" and n.sent.count(voice) == 10 and not [x for x in got if x["type"] == "notice"])
+    await bv.send({"type": "interrupt"})
+    await asyncio.sleep(0.1)
+
+    module.AGAIN_S = 0.5
+    t = await talk_with([voice] * 10)
+    FakeTalk.refusals[:] = [{"type": "ended", "reason": "unreachable", "text": "can't reach the cloud", "seconds": 0}] * 9
+    t.line_breaks()
+    await asyncio.sleep(2.0)
+    FakeTalk.refusals.clear()
+    notice = [x for x in got if x["type"] == "notice"]
+    check("it can't be reached again: the person is told once, and the talk is over",
+          len(notice) == 1 and "dropped" in notice[0]["text"] and states()[-1] == "idle" and bv.talk is None)
+    module.AGAIN_S = 20.0
+
+    t = await talk_with([voice] * 10)
+    made = len(FakeTalk.made)
+    bv._leaving = True                                        # muted just as the line broke
+    t.line_breaks()
+    await asyncio.sleep(0.3)
+    check("somebody ended the talk: it is not called again", len(FakeTalk.made) == made and states()[-1] == "idle")
 
     await bv.close()
     await runner

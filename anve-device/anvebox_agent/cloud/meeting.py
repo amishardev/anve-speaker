@@ -163,7 +163,7 @@ class MeetingRecording:
     async def _connect(self) -> dict | None:
         """One connection: the "ended" message, or None to try again."""
         try:
-            line = await dial(self.url, self.open_timeout)
+            line = await dial(self.url, self.open_timeout, 10)
             async with connect(self.url, sock=line, open_timeout=self.open_timeout, ping_interval=20, max_size=2**20) as ws:
                 first = json.loads(await asyncio.wait_for(ws.recv(), self.open_timeout))
                 nonce = first.get("nonce") if isinstance(first, dict) else None
