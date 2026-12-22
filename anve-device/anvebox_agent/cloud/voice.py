@@ -110,7 +110,7 @@ class VoiceTalk:
             # hotspot, a campus sign-in) left a speaker deaf for 2 min 44 s on 22 Dec 2026: it still thought
             # ANVE was speaking, so not even its wake word was heard, until the system gave the line up.
             async with connect(self.url, open_timeout=self.open_timeout, ping_interval=PING_S, ping_timeout=PONG_S,
-                               max_size=2**20) as ws:
+                               close_timeout=1.0, max_size=2**20) as ws:
                 self._ws = ws
                 first = json.loads(await asyncio.wait_for(ws.recv(), self.open_timeout))
                 if not isinstance(first, dict):
