@@ -138,6 +138,7 @@ class Listener:
     sent to the speaker (48 kHz, int16 values). `feed` returns what the judge says, if anything."""
 
     READY = 20                                  # steps after she begins before anything is believed (0.4 s)
+    NEAR = 12.0                                 # dB: who is this much quieter than the person who asked is not talking to her
 
     def __init__(self, net: Net, beat: float | None = None, room: dict | None = None):
         self.clock = MicClock(period=beat, look=2)
@@ -148,6 +149,9 @@ class Listener:
         self.spoke = -10 ** 6                   # the last step in which something was sent
         self.p = 0.0
         self.since = 0                          # the step in which the present suspicion began
+        self.before: list[float] = []           # how loud the room was in the last 6 s without her (dB)
+        self.asked: float | None = None         # ...and the voice in it: the person she is answering
+        self.loud = [-120.0] * 12               # what is left now, the last 0.24 s (dB)
         self.took: list[float] = []             # dB taken away, one value per loud step
         self.clean = [np.zeros(STEP)] * 125     # what was left of the last 2.5 s: the person's words, whole
 
@@ -160,6 +164,13 @@ class Listener:
     def speaking(self) -> bool:
         return self.k - self.spoke < 25
 
+    @property
+    def near(self) -> bool:
+        """Is what is left about as loud as the person who asked? A colleague across the room, or a chair,
+        is not somebody speaking to her (the owner's office, 22 Dec 2026: he 20 dB above the others)."""
+        l3 = np.convolve(10 ** (np.array(self.loud) / 10), np.ones(3) / 3, "valid").max()
+        return self.asked is None or 10 * np.log10(l3) > self.asked - self.NEAR
+
     def feed(self, mic: np.ndarray, sent: np.ndarray) -> str | None:
         x = self.clock.feed(mic)
         flags = np.concatenate([self.flags, self.clock.made])
@@ -170,10 +181,15 @@ class Listener:
         left, hers, expect = self.follow.step(a, b, made)
         self.k += 1
         self.clean = self.clean[1:] + [left]
+        self.loud = self.loud[1:] + [10 * np.log10(np.mean(left * left) + 1e-12)]
+        if self.k - self.spoke > 30:            # neither she nor her last echo
+            self.before = (self.before + [self.loud[-1]])[-300:]
         if np.mean(a * a) > 1e-7:
             if self.k - self.spoke > 100:       # she begins to speak
                 self.began = self.k
                 self.net.reset()
+                if len(self.before) >= 100:     # a softer voice takes over within a few answers
+                    self.asked = max(float(np.percentile(self.before, 95)), (self.asked or -120.0) - 3.0)
             self.spoke = self.k
         elif self.k - self.spoke > 100:
             self.p = 0.0
@@ -181,6 +197,8 @@ class Listener:
         self.p = self.net.feed(self.features.feed(left, hers, b * ~made, expect))
         if self.follow.her and not self.follow.odd:
             self.took = (self.took + [10 * np.log10((np.mean(b * b) + 1e-9) / (np.mean(left * left) + 1e-9))])[-3000:]
+        if not self.near:
+            self.p = min(self.p, 0.5)
         if not self.speaking or self.k - self.began < self.READY or not self.able:
             return "back" if self.judge.drop() else None
         if self.p < 0.3 and self.judge.since is None:

@@ -141,6 +141,21 @@ def test_listener(x, h, other):
     o = other[:int(2.5 * 48000)] * 0.08 / np.std(other[np.abs(other) > 0.01])        # a person at -22 dBFS
     z[int(at * 48000):int(at * 48000) + len(o)] += o
     over, _ = words(z)
+    # somebody asks (-22 dBFS), she answers; then a voice across the room, or the same person again
+    ask = np.zeros(5 * 48000)
+    ask[48000:48000 + len(o)] = o
+    ask += np.random.default_rng(3).standard_normal(len(ask)) * 10 ** (-62 / 20)
+    for name, gain, wanted in (("the person who asked speaks over her: she stops", 1.0, True),
+                               ("a voice across the room (20 dB softer) does not stop her", 0.1, False)):
+        z = y.copy()
+        z[int(at * 48000):int(at * 48000) + len(o)] += o * gain
+        e, got = C.Listener(C.Net(net)), []
+        m, s = np.concatenate([ask, z]), np.concatenate([np.zeros(len(ask)), x])
+        for q in range(0, len(m) - 959, 960):
+            w = e.feed(m[q:q + 960] * 32767, s[q:q + 960] * 32767)
+            if w:
+                got.append((w, round((q - len(ask)) / 48000, 2)))
+        check(name, any(w == "stop" and at < t < at + 1.2 for w, t in got) == wanted, f"asked at {e.asked:.0f} dB, {got}")
     e = C.Listener(C.Net(net))
     e.since, e.k = 0, 60
     e.clean = [np.sin(np.arange(i * STEP, (i + 1) * STEP) * 0.5) * 0.01 for i in range(125)]
