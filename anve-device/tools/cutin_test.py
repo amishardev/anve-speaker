@@ -165,6 +165,39 @@ def test_listener(x, h, other):
     check("the box is moved while she speaks: the new room is learnt, and a person is heard over her again",
           any(there < t < there + 1.2 for t in got) and not [t for t in got if 9 < t < there],
           f"{np.median(e.took[-300:]):.0f} dB, {[(q[1], round(q[0], 1)) for q in e.follow.log]}, {got}")
+    # the speaker's sound slips by a few ms: after a silence (15 of 85 answers on the owner's box, 22 Dec 2026) or while
+    # she speaks. Until it is found, all that is left is she herself.
+    sent = np.concatenate([x[:11 * 48000], np.zeros(4 * 48000), x[11 * 48000:21 * 48000]])
+    for name, slip, nearer, when in (("after a silence her voice arrives later", 7.0, 0, 13),
+                                     ("after a silence her voice arrives earlier", -6.0, 0, 13),
+                                     ("her voice slips in the middle of a sentence", -5.3, 0, 10.6),
+                                     ("the same on a short way to the microphone (16 ms)", 16.0, 74, 8.9)):
+        m = np.append(played(sent, h, when, slip)[nearer * 48:], np.zeros(nearer * 48))
+        m += np.random.default_rng(7).standard_normal(len(m)) * 10 ** (-62 / 20)
+        m[int(11.8 * 48000):int(11.8 * 48000) + len(o)] += o             # somebody asks something in the silence...
+        there = 19.0
+        m[int(there * 48000):int(there * 48000) + len(o)] += o           # ...and speaks over the answer
+        e, got = C.Listener(C.Net(net), clock=False), []
+        for i in range(0, len(sent) - 959, 960):
+            if e.feed(m[i:i + 960] * 32767, sent[i:i + 960] * 32767) == "stop":
+                got.append((round(i / 48000, 2), round((e.k - e.since) * 0.02, 2)))
+        check(f"{name}: she is not taken for a person, and a person is heard",
+              any(there < t < there + 1.2 and ago < 1.2 for t, ago in got) and not [t for t, _ in got if t < there],
+              f"{got[:4]}, {[(q[1], round(q[0], 1)) for q in e.follow.log]}")
+    # somebody goes on speaking while she begins to answer: nothing shows yet that her voice is taken away, and still
+    begins = 15 + np.flatnonzero(np.abs(sent[15 * 48000:]) > 0.01)[0] / 48000
+    loud = other[np.argmax(np.abs(other) > 0.02):][:int(2.5 * 48000)] / np.std(other[np.abs(other) > 0.01])
+    for name, slip, nearer, level in (("", 0.0, 0, -22), (", and louder than she is", 0.0, 0, -14),
+                                      (", and her voice slips", 5.0, 0, -22), (", on a short way", 5.0, 74, -22)):
+        m = np.append(played(sent, h, 13, slip)[nearer * 48:], np.zeros(nearer * 48))
+        m += np.random.default_rng(7).standard_normal(len(m)) * 10 ** (-62 / 20)
+        i = int((begins - 1.0) * 48000)
+        m[i:i + len(loud)] += loud * 10 ** (level / 20)
+        e, got = C.Listener(C.Net(net), clock=False), []
+        for i in range(0, 18 * 48000, 960):
+            if e.feed(m[i:i + 960] * 32767, sent[i:i + 960] * 32767) == "stop":
+                got.append(round(i / 48000 - begins, 2))
+        check(f"somebody is already speaking when she begins{name}: she stops within 1.1 s", bool(got) and 0 < got[0] < 1.1, f"{got[:3]}")
     # she speaks so softly that the room's noise hides her: little can be taken away, and little is left of her
     noisy = np.random.default_rng(6).standard_normal(len(x) + 5 * 48000) * 10 ** (-42 / 20)
     m, s = noisy.copy(), np.concatenate([np.zeros(5 * 48000), x])

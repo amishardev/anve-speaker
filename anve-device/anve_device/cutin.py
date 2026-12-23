@@ -170,12 +170,14 @@ class Listener:
         self.enough: list[bool] = []            # ...and whether that was enough
         self.fine: list[bool] = []              # ...the same without the moments in which somebody else spoke too
         self.anew = -10 ** 6                    # the step in which the room was last learnt anew
+        self.finds = 0                          # how often her voice was found, or found again at another moment
         self.hush = -60.0                       # how loud the room is when nobody speaks (dB)
         self.clean = [np.zeros(STEP)] * 125     # what was left of the last 2.5 s: the person's words, whole
 
     @property
     def able(self) -> bool:
-        """Only while hardly anything of her is left may what is left be believed."""
+        """Only while hardly anything of her is left may what is left be believed. (Not to be asked anew of every
+        answer: somebody who is already speaking when she begins leaves nothing to see it by, and is never heard.)"""
         return len(self.fine) >= 50 and float(np.mean(self.fine)) >= 0.5
 
     @property
@@ -215,6 +217,11 @@ class Listener:
         self.k += 1
         self.clean = self.clean[1:] + [left]
         self.loud = self.loud[1:] + [10 * np.log10(np.mean(left * left) + 1e-12)]
+        if len(self.follow.log) != self.finds:  # she was not where she was believed to be: all that seemed odd was she
+            self.finds, self.since = len(self.follow.log), self.k
+            self.net.reset()
+            self.p = 0.0
+            return "back" if self.judge.drop() else None
         if self.k - self.spoke > 30:            # neither she nor her last echo
             self.before = (self.before + [self.loud[-1]])[-300:]
         if np.mean(a * a) > 1e-7:
@@ -226,7 +233,7 @@ class Listener:
                     self.asked = max(float(np.percentile(self.before, 95)), (self.asked or -120.0) - 3.0)
             self.spoke = self.k
         elif self.k - self.spoke > 100:
-            self.p = 0.0
+            self.p, self.since = 0.0, self.k
             return "back" if self.judge.drop() else None
         self.p = self.net.feed(self.features.feed(left, hers, b * ~made, expect))
         if np.mean(a * a) > 3e-6:               # she is being played, and loud enough to say something (-55 dBFS)
@@ -239,13 +246,14 @@ class Listener:
             if self.lost:
                 self._learn_anew()
                 return "back" if self.judge.drop() else None
-        if not self.near:
+        near = self.near
+        if not near:
             self.p = min(self.p, 0.5)
+        if (self.p < 0.3 or not near) and self.judge.since is None:
+            self.since = self.k                 # nobody up to here: also while nothing may be believed, or it dates back
         # judged until 0.9 s after her last sound: people often begin right there
         if self.k - self.spoke >= 45 or self.k - self.began < self.READY or not self.able:
             return "back" if self.judge.drop() else None
-        if self.p < 0.3 and self.judge.since is None:
-            self.since = self.k
         return self.judge.feed(self.p, self.follow.moved)
 
 

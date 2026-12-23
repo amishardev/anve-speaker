@@ -257,17 +257,14 @@ class Follow:
         well, and how well it fits as it is."""
         h = irfft(self.W if self.kept is None else self.kept, axis=1)[:, :STEP].ravel()
         h[1000:] = 0
-        reach = int(min(reach, self.when[-1] - 2 * TAPS))             # nothing can come before it was sent
-        if reach < 8:
-            self.louder = 1.0
-            return 0, 0.0, 0.0
-        x = self._sent(np.arange(self.n - size - reach - ROOM + 1, self.n + reach) - self.when[-1])
+        early = int(np.clip(self.when[-1] - 2 * TAPS, 0, reach))      # nothing can come before it was sent
+        x = self._sent(np.arange(self.n - size - reach - ROOM + 1, self.n + early) - self.when[-1])
         m = 1 << int(np.ceil(np.log2(x.size)))
         y = irfft(rfft(x, m) * rfft(h, m), m)[ROOM - 1:x.size]
         d = self.ears[-size:]
-        g = irfft(rfft(y, m) * np.conj(rfft(d, m)), m)[:2 * reach + 1]
+        g = irfft(rfft(y, m) * np.conj(rfft(d, m)), m)[:reach + early + 1]
         e = np.cumsum(np.insert(y * y, 0, 0))
-        e = e[size:size + 2 * reach + 1] - e[:2 * reach + 1]
+        e = e[size:size + reach + early + 1] - e[:reach + early + 1]
         g = g / np.sqrt(e * (d @ d) + 1e-12)
         j = int(np.argmax(g))
         self.louder = float(g[j] * np.sqrt(d @ d) / np.sqrt(e[j] + 1e-12))
