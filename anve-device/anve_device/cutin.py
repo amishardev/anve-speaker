@@ -182,7 +182,9 @@ class Listener:
         self.answer: list[tuple] = []           # of this answer, step by step: how loud the microphone, whether at its
                                                 # very top, how much was taken away (for the log)
         self.hush = -60.0                       # how loud the room is when nobody speaks (dB)
+        self.level: dict | None = None          # of the answer just ended: see `told`
         self.clean = [np.zeros(STEP)] * 125     # what was left of the last 2.5 s: the person's words, whole
+        self.said = [np.zeros(960)] * 125       # ...and what was sent to the speaker meanwhile: her own words
 
     @property
     def able(self) -> bool:
@@ -235,6 +237,7 @@ class Listener:
         left, hers, expect = self.follow.step(a, b, made, float(np.mean(np.abs(x) > 30500)))
         self.k += 1
         self.clean = self.clean[1:] + [left]
+        self.said = self.said[1:] + [sent]
         self.loud = self.loud[1:] + [10 * np.log10(np.mean(left * left) + 1e-12)]
         if self.follow.turns and self.follow.turns[-1] != self.turned:
             self.turned = self.follow.turns[-1]
@@ -284,8 +287,12 @@ class Listener:
     def told(self) -> str | None:
         """One line about the answer just ended, if it was long enough to say something."""
         a, self.answer = np.array(self.answer, float).reshape(-1, 3), []
+        self.level = None
         if len(a) < 100:
             return None
+        # for the speaker (main._her_level): how loud she arrived, and how much of the time at the very top
+        self.level = {"db": round(float(10 * np.log10(np.mean(a[:, 0]) + 1e-12)), 1), "top": round(float(np.mean(a[:, 1])), 4),
+                      "s": round(len(a) * 0.02, 1)}
         return (f"her answer arrived at {10 * np.log10(np.mean(a[:, 0]) + 1e-12):.0f} dBFS ({100 * np.mean(a[:, 1]):.0f} % of it at the "
                 f"microphone's limit), {np.median(a[:, 2]):.0f} dB taken away, nearly nothing for {100 * np.mean(a[:, 2] < 5):.0f} % "
                 f"of the time; the beat was put right {getattr(self.clock, 'set_right', 0)} times so far")
@@ -301,6 +308,13 @@ class Listener:
         y = np.convolve(y, np.sinc(t / 2) / 2 * np.kaiser(41, 6.0), "same")
         loud = np.sqrt(np.sort(np.mean(y[:y.size // 640 * 640].reshape(-1, 640) ** 2, 1))[-5:].mean()) + 1e-6
         return (np.clip(y * min(0.13 / loud, 12.0), -1, 1) * 32767).astype("<i2").tobytes()
+
+    def hers(self) -> bytes:
+        """What she herself was saying in that same stretch, as it went to the speaker: 16 kHz PCM16. Beside
+        `words` it shows a listener which of the voices in them is only what is left of her (ANVE Box D280:
+        with it, 24 of 27 stops for nothing were seen as such; without it, 12 of 25)."""
+        n = int(np.clip(self.k - self.since + 15, 25, len(self.said)))
+        return np.clip(np.concatenate(self.said[-n:])[::3] * 2, -32767, 32767).astype("<i2").tobytes()
 
 
 # ---------------------------------------------------------------------- the program
@@ -413,6 +427,7 @@ def run(mic: str, speaker: str, net: str, state: str | None, keep: str | None, c
                     note = {"do": said, "ago": round((ears.k - ears.since) * 0.02 + 0.06, 2), "p": round(ears.p, 2)}
                     if said == "stop":
                         note["words"] = base64.b64encode(ears.words()).decode()
+                        note["hers"] = base64.b64encode(ears.hers()).decode()
                     print(json.dumps(note), flush=True)
                     log.info("%s (%.0f %% sure, began %.2f s ago)", said, ears.p * 100, note["ago"])
                     if keep and said != "back":
@@ -428,6 +443,7 @@ def run(mic: str, speaker: str, net: str, state: str | None, keep: str | None, c
                         memory.put(ears.follow.room())
                     if line := ears.told():
                         log.info(line)
+                        print(json.dumps({"do": "level", **ears.level}), flush=True)
                     if clock and ears.clock.proven and (not beat or abs(ears.clock.period - beat) > 0.2):
                         beat = ears.clock.period                # her own voice shows it best
                         beats.put(mic, beat)
@@ -478,8 +494,9 @@ def main() -> int:
 
 class CutIn:
     """Keeps the program above running next to the speaker and passes its words on:
-    `on_word({"do": "lower" | "stop" | "back", "ago": seconds since the person began, ...})`; with
-    "stop" come the person's `words` so far (16 kHz PCM16, base64)."""
+    `on_word({"do": "lower" | "stop" | "back", "ago": seconds since the person began, ...})`, and after each answer
+    `{"do": "level", "db": how loud she arrived at the microphone, "top": the share of it at its very limit}`; with
+    "stop" come the person's `words` so far, and `hers`: what she was saying meanwhile (16 kHz PCM16, base64)."""
 
     def __init__(self, on_word, state: str | None = None, keep: str | None = None, clock: bool = False):
         self.on_word, self.state, self.keep, self.clock = on_word, state, keep, clock

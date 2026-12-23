@@ -77,7 +77,8 @@ class VoiceTalk:
     on_event(dict): every message from the cloud after the hello: "ready",
     "heard" and "said" (the words of both sides, as they come), "action",
     "rule", "interrupted" (stop playing: the person cut in), "turn", "warning",
-    "chat" and finally "ended"."""
+    "chat", "cut" (the cloud's answer about a stop of the box's own, D280) and
+    finally "ended"."""
 
     def __init__(
         self,
@@ -90,16 +91,21 @@ class VoiceTalk:
         notice: str | None = None,
         opening: str | None = None,
         again: str | None = None,
+        cut: bool = False,
     ) -> None:
         """notice: the job the cloud asked this box to tell (notice.show, D101):
         ANVE then says how it ended first, before the person speaks.
         again (D266): this talk takes the place of one whose line has broken.
         "words" when the box sends the person's last, unanswered words once
-        more, "listening" when there are none."""
+        more, "listening" when there are none.
+        cut (D280): this box decides itself when somebody speaks over ANVE, and
+        says so with `tell`. The live AI then never stops her by itself. The
+        cloud's `ready` says "cut": 1 when it will listen."""
         self.url = voice_url(cloud_url)
         self.notice = notice
         self.opening = opening  # protocol 2: the token from the cloud's `listen`, so ANVE speaks first
         self.again = again
+        self.cut = cut
         self.identity = identity
         self.on_sound = on_sound
         self.on_event = on_event
@@ -140,6 +146,8 @@ class VoiceTalk:
                     hello["opening"] = self.opening
                 if self.again is not None:
                     hello["again"] = self.again
+                if self.cut:
+                    hello["cut"] = 1
                 await ws.send(json.dumps(hello))
                 async for message in ws:
                     if isinstance(message, bytes):
@@ -183,6 +191,18 @@ class VoiceTalk:
             return False
         try:
             await ws.send(piece)
+        except ConnectionClosed:
+            return False
+        return True
+
+    async def tell(self, message: dict) -> bool:
+        """A message of the box's own to the cloud, inside the talk: a `cut`
+        (D280). False, and nothing sent, before "ready" or after the end."""
+        ws = self._ws
+        if ws is None or not self.ready.is_set() or self.ended is not None:
+            return False
+        try:
+            await ws.send(json.dumps(message))
         except ConnectionClosed:
             return False
         return True

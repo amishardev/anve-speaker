@@ -6,6 +6,7 @@ A room is made up: her voice (the recorded lines in sounds/) goes through a spea
 through a room that rings on, and somebody else's line is laid over it."""
 import asyncio
 import base64
+import os
 import sys
 import time
 import types
@@ -367,7 +368,8 @@ async def test_speaker_side():
         sent.append(f)
         return True
     d.client.send_audio, d._spoken = send_audio, lambda words: words[:2] == b"\x07\x00"
-    for name in ("_may_cut_in", "on_cut_in", "_cut_in", "_carry_on", "_not_for_long", "_late"):
+    d.voice_db, d.too_loud = 0.0, False
+    for name in ("_may_cut_in", "on_cut_in", "_cut_in", "_carry_on", "_not_for_long", "_late", "_soft"):
         setattr(d, name, getattr(Device, name).__get__(d))
     answer = (np.arange(24000 * 4) % 3000).astype("<i2").tobytes()
     p.play(answer)
@@ -439,6 +441,130 @@ async def test_speaker_side():
     did.clear()
     await d.on_cut_in({"do": "stop", "ago": 0.5})
     check("with the microphone muted nothing stops her", p.active and ("send", "wake") not in did)
+
+    print("her voice, never louder than the microphone can take")
+    import tempfile
+    os.environ["ANVE_STATE_DIR"] = tempfile.mkdtemp()
+    for name in ("_kept_level", "_soft", "_her_level"):
+        setattr(d, name, getattr(Device, name).__get__(d))
+    for name in ("LEVEL_FILE", "TOP", "LOUD", "FINE", "AIM", "SOFTEST"):
+        setattr(d, name, getattr(Device, name))
+    d.voice_db, d.too_loud = d._kept_level(), False
+    loud, fine, quiet = {"do": "level", "db": -10.0, "top": 0.05, "s": 9.0}, {"do": "level", "db": -18.0, "top": 0.002}, {"do": "level", "db": -25.0, "top": 0.0}
+    tone_ = (np.ones(100) * 10000).astype("<i2").tobytes()
+    check("nothing is known yet: her voice is as the volume says", d.voice_db == 0.0 and d._soft(tone_) == tone_)
+    await d.on_cut_in(loud)
+    check("one loud answer (somebody may have shouted over her): nothing changes", d.voice_db == 0.0)
+    await d.on_cut_in(loud)
+    check("twice at the microphone's limit: she comes down by what is too much, at most 6 dB at a time", d.voice_db == -6.0, str(d.voice_db))
+    heard = np.frombuffer(d._soft(tone_), "<i2")
+    check("...and that is what is played", abs(int(heard[0]) - 5012) <= 2 and heard.size == 100, str(heard[0]))
+    await d.on_cut_in(fine)
+    await d.on_cut_in(fine)
+    check("no longer at the limit: she stays there", d.voice_db == -6.0)
+    await d.on_cut_in({"do": "level", "db": -13.0, "top": 0.0})
+    await d.on_cut_in({"do": "level", "db": -13.0, "top": 0.0})
+    check("still arriving too loud: a little more", d.voice_db == -10.0, str(d.voice_db))
+    for _ in range(9):
+        await d.on_cut_in(loud)
+    check("she is never turned down by more than 15 dB", d.voice_db == -15.0)
+    check("it is kept across a restart", d._kept_level() == -15.0)
+    await d.on_cut_in(quiet)
+    await d.on_cut_in(quiet)
+    check("room again (the volume was turned down): she comes back, half a decibel an answer", d.voice_db == -14.0, str(d.voice_db))
+    await d.on_cut_in({"do": "level"})
+    check("a line without numbers changes nothing", d.voice_db == -14.0)
+    d.voice_db = 0.0
+
+    print("...with a cloud that helps to make sure (ANVE Box D280)")
+    told, kept = [], [b"\x05\x00" * 2400]
+
+    async def cloud_send(m):
+        told.append(m)
+        return True
+
+    def take_back():
+        rest, kept[:] = b"".join(kept), []
+        return rest
+    numbers = iter(range(1, 99))
+    d.client = types.SimpleNamespace(send=cloud_send, send_audio=send_audio, take_back=take_back, cuts=True,
+                                     hold=lambda: next(numbers))
+    d.muted, d.mistakes, d.deaf_until, d.cut = False, [], 0.0, None
+    for name in ("_pause", "_decide", "_spoke", "_go_on"):
+        setattr(d, name, getattr(Device, name).__get__(d))
+    decide = Device._decide
+    d._decide = lambda cut: decide(d, cut, 0.05, 0.5)        # her echo is gone after 0.05 s; she waits 0.5 s at most
+    clip = base64.b64encode(b"\x07\x00" * 6400).decode()
+
+    def again():
+        p.flush()
+        p.play(answer)
+        d.reply_until, d.streaming, d.send_from, d.cut = time.monotonic() + 9, False, None, None
+        d.mistakes, d.deaf_until, d.srv = [], 0.0, {"cloud": 1, "s": "speaking"}
+        told.clear(); sent.clear()
+        kept[:] = [b"\x05\x00" * 2400]
+    again()
+    await d.on_cut_in({"do": "stop", "ago": 0.5, "words": clip, "hers": clip})
+    check("stop: she pauses, both recordings go to the cloud, and nothing of the room goes out",
+          not p.active and d.cut["held"] and not d.streaming and sent == []
+          and told == [{"type": "cut", "id": 1, "words": clip, "hers": clip}], str([m.get("type") for m in told]))
+    check("...and she cannot be \"interrupted\" again while she is silent", not d._may_cut_in())
+    await asyncio.sleep(0.7)
+    check("no answer from the cloud and nobody speaking: she goes on, with what came meanwhile, and says so",
+          p.active and d.cut is None and p._queued >= len(answer) - 100 and told[-1]["type"] == "cut" and "resumed" in told[-1]
+          and sent == [], str(told[-1]))
+    again()
+    on_json = Device.on_json.__get__(d)
+    d.app = None
+    await d.on_cut_in({"do": "stop", "ago": 0.5, "words": clip, "hers": clip})
+    await on_json({"type": "cut", "id": d.cut["id"], "real": False})
+    await asyncio.sleep(0.15)
+    check("the cloud heard nobody: she goes on at once", p.active and d.cut is None and "resumed" in told[-1])
+    again()
+    await d.on_cut_in({"do": "stop", "ago": 0.5, "words": clip, "hers": clip})
+    number, at = d.cut["id"], d.index
+    await on_json({"type": "cut", "id": number - 1, "real": True})
+    check("an answer about an earlier pause changes nothing", d.cut is not None and d.cut["held"])
+    await on_json({"type": "cut", "id": number, "real": True})
+    check("the cloud heard a person: she stays silent, their words go to ANVE whole, then all the room has heard since",
+          d.cut is None and not p.active and len(sent) == 10 and d.send_from == at and d.streaming
+          and told[-1] == {"type": "wake", "word": "", "score": 1.0, "cut": number, "told": True}, str(told[-1]))
+    await asyncio.sleep(0.7)
+    check("...and the old answer never comes back", not p.active)
+    again()
+    await d.on_cut_in({"do": "stop", "ago": 0.5, "words": clip, "hers": clip})
+    number = d.cut["id"]
+    await asyncio.sleep(0.1)
+    d.voiced += 6                                             # they go on speaking, now that she is silent
+    await asyncio.sleep(0.15)
+    check("somebody goes on speaking: the speaker knows by itself, and tells the cloud",
+          d.cut is None and not p.active and len(sent) == 10 and d.streaming
+          and told[-1] == {"type": "wake", "word": "", "score": 1.0, "cut": number, "told": False}, str(told[-1]))
+    again()
+    await d.on_cut_in({"do": "stop", "ago": 0.5, "words": clip, "hers": clip})
+    cut = d.cut
+    await on_json({"type": "stop_audio"})                     # the cloud's "interrupted" came before its answer
+    check("the cloud stopped her for good before it said why: the same", d.cut is None and len(sent) == 10 and told[-1]["told"] is True)
+    await on_json({"type": "cut", "id": cut["id"], "real": True})
+    check("...and its answer afterwards does nothing more", len(sent) == 10)
+    again()
+    await d.on_cut_in({"do": "stop", "ago": 0.5, "words": clip, "hers": clip})
+    d.cut = None                                              # "Hey ANVE", or the button, in the pause
+    await asyncio.sleep(0.7)
+    check("her name in the pause: the old answer is done with", not p.active and "resumed" not in told[-1])
+    again()
+    for _ in range(2):
+        d.reply_until = time.monotonic() + 9
+        await d.on_cut_in({"do": "stop", "ago": 0.5, "words": clip, "hers": clip})
+        await asyncio.sleep(0.7)
+    check("twice for nothing in one answer: she speaks on, and is not paused for some seconds",
+          p.active and not d._may_cut_in() and d.deaf_until > time.monotonic() + 5)
+    again()
+    await d.on_cut_in({"do": "stop", "ago": 0.5})
+    check("a stop without recordings: the cloud isn't asked, the speaker decides alone", d.cut["answered"] and told == [])
+    d.srv = {"cloud": 0, "s": "idle"}                         # the talk ends in the pause
+    await asyncio.sleep(0.2)
+    check("the talk ended in the pause: nothing more is played or said", d.cut is None and not p.active and told == [])
 
 
 def main():

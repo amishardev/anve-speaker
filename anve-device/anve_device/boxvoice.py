@@ -92,6 +92,9 @@ class BoxVoice:
         self._last_heard = self._turn_t = 0.0
         self._heard_any = False
         self._cloud_ends = False                           # `ready` said ends: "cloud" (part C, D103)
+        self.cuts = False                                  # `ready` said cut: 1 (part C, D280): the cloud never stops
+                                                           # her by itself; this speaker says when somebody speaks over her
+        self._cut_n = 0                                    # the number of the last such moment in this talk
         self._stop = asyncio.Event()
 
     # ---------- the old client's face ----------
@@ -116,8 +119,10 @@ class BoxVoice:
     async def send(self, obj: dict) -> bool:
         t = obj.get("type")
         if t in ("wake", "ptt.start"):
-            await self._open()
+            await self._open(cut=obj.get("cut"), told=bool(obj.get("told")))
             return True
+        if t == "cut":
+            return await self._tell(obj)
         if t == "listen":
             # protocol 2: the cloud's `listen`, a talk ANVE opens with its token
             if self.talk is not None and self.talk.ended is None:
@@ -139,6 +144,19 @@ class BoxVoice:
         rest, self._dropped, self._drop_sound = b"".join(self._dropped), [], False
         return rest
 
+    def hold(self) -> int:
+        """Somebody may be speaking over her (D280): what still comes of her answer is kept, not played, until
+        `take_back` (nobody was) or the next request. Returns this moment's number, for the `cut` messages."""
+        self._drop_sound, self._dropped = True, []
+        self._cut_n += 1
+        return self._cut_n
+
+    async def _tell(self, obj: dict) -> bool:
+        talk = self.talk
+        if talk is None or talk.ended is not None or not hasattr(talk, "tell"):
+            return False
+        return bool(await talk.tell(obj))
+
     async def send_audio(self, pcm16: bytes) -> bool:
         """One 40 ms microphone frame. Kept until the talk is ready, then sent in order."""
         if self.talk is None or self.talk.ended is not None:
@@ -148,12 +166,18 @@ class BoxVoice:
 
     # ---------- one talk ----------
 
-    async def _open(self, opening: str = ""):
+    async def _open(self, opening: str = "", cut: int | None = None, told: bool = False):
         if self.talk is not None and self.talk.ended is None:
             # woken again inside a talk (talking over ANVE): the same talk goes on
             self._drop_sound, self._dropped = True, []
             self._new_request = True
             self._turn_t = 0.0
+            if self.cuts and not told:
+                # D280: the cloud no longer stops her by itself, so it is told, whichever way the person cut
+                # in (the listener, "Hey ANVE", the button). cut: the moment's number, if it has one already.
+                if cut is None:
+                    self._cut_n += 1
+                await self._tell({"type": "cut", "id": cut if cut is not None else self._cut_n, "real": True})
             await self._say_state("listening")
             return
         self._q.clear()
@@ -169,8 +193,13 @@ class BoxVoice:
         self._drop_sound, self._new_request, self._heard_any = False, True, False
         self._last_heard = self._turn_t = 0.0
         self._cloud_ends = False
+        self.cuts, self._cut_n = False, 0
         try:
-            talk = self._factory(self.cloud, self.identity, on_sound=self._on_sound, on_event=self._on_event, **extra)
+            try:
+                talk = self._factory(self.cloud, self.identity, on_sound=self._on_sound, on_event=self._on_event,
+                                     cut=True, **extra)
+            except TypeError:                                # an older copy: the cloud then stops her by itself
+                talk = self._factory(self.cloud, self.identity, on_sound=self._on_sound, on_event=self._on_event, **extra)
         except TypeError:
             log.warning("this copy of the team's anvebox_agent doesn't know %s: copy it again", ", ".join(extra))
             return False
@@ -344,6 +373,7 @@ class BoxVoice:
         if t == "ready":
             self._ready_t = time.monotonic()
             self._cloud_ends = ev.get("ends") == "cloud"
+            self.cuts = ev.get("cut") == 1
             log.info("ANVE is listening (%.1f s after the wake word; this talk may last %s s)",
                      self._ready_t - self._opened_t, ev.get("limit"))
             await self._say_state("listening")
@@ -386,6 +416,9 @@ class BoxVoice:
             # ANVE Box (K7, D259): one of the person's long jobs (a deck, a document, a screen) is being
             # made, or no longer: the light's slow working layer over the listening glow
             await self._emit({"type": "job", "running": ev.get("running") is True})
+        elif t == "cut":
+            # D280: the cloud has listened to what this speaker heard when it paused her: a person, or nobody
+            await self._emit({"type": "cut", "id": ev.get("id"), "real": ev.get("real")})
         elif t == "warning":
             log.info("a minute of this talk is left")
         elif t == "offer":
