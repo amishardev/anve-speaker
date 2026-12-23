@@ -144,9 +144,6 @@ class NoFault:
     def lost_at(self, sample: float):
         pass
 
-    def guess_again(self, by: float) -> bool:
-        return False
-
     def feed(self, mic: np.ndarray) -> np.ndarray:
         self.made = np.zeros(len(mic), bool)
         return mic
@@ -162,6 +159,7 @@ class Listener:
     HUSH = 6.0                                  # ...and so is a leftover this close (dB) to the room without anybody
     SEEN = 0.2                                  # this much of the last 3 s of her voice at least has to have been taken away
     LOST_FOR, AGAIN = 400, 1000                 # hardly ever enough in 8 s of her voice: learn anew, at most every 20 s
+    WAY = 0.037                                 # s from the microphone through the clock repair to the follower
 
     def __init__(self, net: Net, beat: float | None = None, room: dict | None = None, clock: bool = True):
         self.clock = MicClock(period=beat, look=2) if clock else NoFault()
@@ -180,7 +178,6 @@ class Listener:
         self.fine: list[bool] = []              # ...the same without the moments in which somebody else spoke too
         self.anew = -10 ** 6                    # the step in which the room was last learnt anew
         self.finds = 0                          # how often her voice was found, or found again at another moment
-        self.guesses = 0                        # ...and how many guesses at the microphone's beat this room has needed
         self.turned = None                      # the last time a piece was lost, or put back, at a wrong moment
         self.answer: list[tuple] = []           # of this answer, step by step: how loud the microphone, whether at its
                                                 # very top, how much was taken away (for the log)
@@ -211,7 +208,7 @@ class Listener:
         log = [*self.follow.log, (self.k * 0.02, "lost, learning the room anew", 0.0, float(np.median(self.took[-200:])))]
         self.follow = Follow()
         self.follow.log = log
-        self.took, self.enough, self.fine, self.anew, self.guesses = [], [], [], self.k, 0
+        self.took, self.enough, self.fine, self.anew = [], [], [], self.k
 
     def louder(self, times: float):
         """The volume was changed, by this factor: nothing has to be learnt anew."""
@@ -241,14 +238,8 @@ class Listener:
         self.loud = self.loud[1:] + [10 * np.log10(np.mean(left * left) + 1e-12)]
         if self.follow.turns and self.follow.turns[-1] != self.turned:
             self.turned = self.follow.turns[-1]
-            if self.turned[1:] in ((0, 1), (2, 0), (2, 1)):     # lost: 45 ms on the way here, 45 ms until it was certain
-                self.clock.lost_at(self.clock.n - 0.09 * 48000)
-        if self.follow.found is True and not self.follow.sure and self.follow.heard_for > 150 and self.guesses < 3:
-            # An unknown room, and 3 s of her voice have not shown it: the pieces are put back at the worst moment, and
-            # half the time everything comes from elsewhere. Another guess, and from the beginning.
-            if self.clock.guess_again((0.5, 0.25, 0.5)[self.guesses]):
-                self.follow._forget()
-            self.guesses += 1
+            if self.turned[1:] in ((0, 1), (2, 0), (2, 1)):     # a piece was lost; the sound took WAY to come here
+                self.clock.lost_at(self.clock.n - (self.follow.n - self.turned[0]) * 6 - self.WAY * 48000)
         if len(self.follow.log) != self.finds:  # she was not where she was believed to be: all that seemed odd was she
             self.finds, self.since = len(self.follow.log), self.k
             self.net.reset()

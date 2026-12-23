@@ -301,14 +301,6 @@ class MicClock:
         self.due, d = due, int(np.ceil(due))
         self._chance = {d: STRAY[0], d - 1: STRAY[1], d + 1: STRAY[1]}
 
-    def guess_again(self, by: float) -> bool:
-        """Put the pieces back `by` beats later from now on: nothing speaks for the present guess."""
-        if not self.locked:
-            return False
-        self._shown = []
-        self._beat_at(self.due_was + by * self.period)
-        return True
-
     def _beat_at(self, step: float):
         """From now on the pieces are lost at this grid step and at every beat before and after it."""
         now = (self.n - self.place) / GRID

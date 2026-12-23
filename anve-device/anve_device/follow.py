@@ -164,6 +164,7 @@ class Follow:
     """See the module's text. `room`: what `room()` returned in an earlier talk."""
 
     LEARN = 150            # steps of her voice before anything is doubted (3 s)
+    TELLS = 25             # steps of her voice after which the little that is known of a new room tells the sides apart (0.5 s)
     HOLD = 5.0             # this many times the usual leftover: something does not fit
     FREE = 100             # steps of doubt after which the room may be learnt anew (2 s)
     DRIFT = 2e-5           # how quickly the room itself is allowed to change
@@ -189,10 +190,12 @@ class Follow:
         self.sure, self.strange = False, 0                            # the room is well known; searches that found nothing
         self.rough, self.inplace = 1.0, 0                             # how much more than usual is left of her just now though
                                                                       # she is in place; how often that was found in a row
-        self.turns: list[tuple[int, int, int]] = []                   # (sample, side before, side after), the last ones
+        self.turns: list[tuple[int, int, int]] = []                   # (sample it began with, side before, side after)
+        self.said: list[tuple[int, np.ndarray]] = []                  # (sample, what spoke against each side), the last ones
         self.when = np.zeros(self.blocks + 2) + 6 * LEAD              # the delay at the end of each step, newest last
         self.timing = Timing(self.when[-1])
         self.noise = np.full(BINS, 1e-5)
+        self.calm: list[np.ndarray] = []                              # the last moments without her
         self._forget()
         self.found: bool | str = False
         self.still = 0                                                # steps since anything was sent
@@ -265,14 +268,16 @@ class Follow:
     def _choose(self, left: np.ndarray):
         """Which side is it? `left`: how much each would leave of this step. One clear moment is not enough, two or
         three are: her voice repeats about every 5 ms by itself. After 3 s on one side that one is the middle."""
-        self.belief = np.maximum(self.belief, self.belief.max() - self.TURN)
-        self.belief -= np.minimum(self.CLEAR * np.log(left / left.min()), self.MOST)
+        against = np.minimum(self.CLEAR * np.log(left / left.min()), self.MOST)
+        self.said = (self.said + [(self.n - STEP, against)])[-50:]
+        self.belief = np.maximum(self.belief, self.belief.max() - self.TURN) - against
         self.belief -= self.belief.max()
         side = int(np.argmax(self.belief))
         self.stays += 1
-        if side != self.side:
-            self.turns = (self.turns + [(self.n, self.side, side)])[-50:]
-            self.side, self.stays, self.doubt, self.guess = side, 0, 0, None
+        if side != self.side:                                         # since when? Since most speaks for it, counted from now
+            more = np.cumsum([q[self.side] - q[side] for _, q in self.said[::-1]])
+            self.turns = (self.turns + [(self.said[-1 - int(np.argmax(more))][0], self.side, side)])[-50:]
+            self.side, self.stays, self.doubt, self.guess, self.said = side, 0, 0, None, []
         elif side and self.stays > 150:
             by = SIDES[side]
             self.when = self.when + by
@@ -383,7 +388,7 @@ class Follow:
             both = np.concatenate([c[:, -SEEN:], c[:, :SEEN + 1]], 1) / w.size
             alone = np.sum((np.abs(D[USED]) ** 2 + Yp[:, USED]) * w, 1) / w.size
             left = np.maximum(alone[:, None] - both, 0.3) + 0.7
-            if self.sure:                                             # by the side that fits this very step best: by a wrong
+            if self.sure or self.heard_for > self.TELLS:              # by the side that fits this very step best: by a wrong
                 best = left.min(1)                                    # one it would run off at once
                 i = int(np.argmin(best)) if best.min() < 0.8 * best[i] else i
             if left[i].min() < 0.7 * (alone[i] + 0.7):                # else she is not there at all: it would only drift
@@ -401,7 +406,9 @@ class Follow:
         expect = _smooth(self.usual * Yp) + self.noise + TINY
         s = self.side
         self.her = bool(Yp[s][USED].sum() > 8 * self.noise[USED].sum())
-        if self.her and self.sure:                                    # which side it is shows only where the room is known
+        # Which side it is shows as soon as something is known of the room. (It used to wait until the room was well known:
+        # a new one took 15 s and more to learn, and beside a fan, where the lost pieces cannot be heard, for ever.)
+        if self.her and (self.sure or self.heard_for > self.TELLS):
             left = np.mean((Ep / expect[s])[:, USED], 1) + 0.7
             self._choose(left)
             s = int(np.argmin(left))                                  # for this step the one that leaves least, whatever is believed
@@ -463,10 +470,15 @@ class Follow:
         return fit > 0.6 and fit * fit - now * now > 0.2 and abs(later) > 10
 
     def _rest(self, heard: np.ndarray):
-        """A step in which she is silent: only the room's own noise is followed."""
-        s = _smooth(np.abs(rfft(heard, FFT)) ** 2)
-        self.noise = np.where(s < self.noise, 0.8 * self.noise + 0.2 * s,
-                              np.minimum(self.noise * 1.02, s)) + 1e-10
+        """A step in which she is silent: only the room's own noise is followed. It is what is there in the softest
+        quarter of the last 2.4 s of silence: the person who asked spoke in them too, and does not count. (It used to
+        creep up by 4 dB a second from next to nothing: beside a fan all of her seemed odd for minutes, and nothing
+        was learnt.)"""
+        self.calm = (self.calm + [_smooth(np.abs(rfft(heard, FFT)) ** 2)])[-120:]
+        k = len(self.calm) // 4
+        if k > 2 and self.n // STEP % 5 == 0:
+            now = 1.8 * np.partition(np.array(self.calm), k, axis=0)[k] + 1e-10      # 1.8: from there to the mean
+            self.noise = np.minimum(now, 4 * self.noise)
         if self.found is True:
             self.timing.move()
         self.pieces[:] = 0
@@ -506,7 +518,7 @@ class Follow:
         to = SIDES[self.side] + by
         if self.sure and abs(later - by) < 18 and abs(to) < 50:       # only a piece lost or put back, seen late
             side = int(np.argmin(np.abs(SIDES - to)))
-            self.turns = (self.turns + [(self.n, self.side, side)])[-50:]
+            self.turns = (self.turns + [(self.n - self.doubt * STEP, self.side, side)])[-50:]
             self.side, self.stays, self.doubt, self.guess = side, 0, 0, None
             self.belief = np.full(3, -self.TURN)
             self.belief[side] = 0.0
@@ -531,7 +543,7 @@ class Follow:
             self.W, self.usual = self.kept.copy(), self.kept_usual.copy()
 
     def _learn(self, x, new, e, Ep, Yp, expect, young):
-        may = not self.odd or self.doubt > self.FREE
+        may = not self.odd or self.doubt > self.FREE or not self.sure
         s = _smooth(Ep)
         self.recent = 0.6 * self.recent + 0.4 * (np.minimum(s, 4 * expect) if self.odd else s)
         if self.her and may:                                          # the usual leftover: a few bad moments must not raise it
@@ -540,11 +552,14 @@ class Follow:
             most = np.minimum(1.0, (4 * self.kept_usual + 0.02) * self.rough) if self.sure else 1.0
             self.usual = np.where(self.usual * Yp > self.noise,
                                   np.clip(self.usual * change, self.BEST, most), self.usual)
-        if not self.her:
+        # While the room is not well known, what is left may well be she herself: it says nothing about the noise, and the
+        # learning goes on. (With a fan beside the microphone it had not seen her clearly enough in the first 3 s, took
+        # her for part of the noise, and never learnt anything: the owner's box, 23 Dec 2026.)
+        if not self.her and self.sure:
             self.noise = np.where(s < self.noise, 0.8 * self.noise + 0.2 * s,
                                   np.minimum(self.noise * 1.02, s)) + 1e-10
         self.P = self.P + self.DRIFT * np.minimum(self.can_be, _smooth(np.abs(self.W) ** 2) + 0.01 * self.can_be)
-        if not (may and (self.her or young) and np.mean(new * new) > 1e-8):
+        if not (may and (self.her or not self.sure) and np.mean(new * new) > 1e-8):
             return
         X = np.concatenate([x[None], self.pieces[self.side][:-1]])
         power = np.abs(X) ** 2
