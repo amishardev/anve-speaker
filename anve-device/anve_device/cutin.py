@@ -138,6 +138,13 @@ class NoFault:
     speaker, whose sound has small gaps just like that fault, the repair broke a healthy microphone (22 Dec 2026)."""
 
     made = np.zeros(0, bool)
+    n = 0
+
+    def lost_at(self, sample: float):
+        pass
+
+    def guess_again(self, by: float) -> bool:
+        return False
 
     def feed(self, mic: np.ndarray) -> np.ndarray:
         self.made = np.zeros(len(mic), bool)
@@ -171,6 +178,10 @@ class Listener:
         self.fine: list[bool] = []              # ...the same without the moments in which somebody else spoke too
         self.anew = -10 ** 6                    # the step in which the room was last learnt anew
         self.finds = 0                          # how often her voice was found, or found again at another moment
+        self.guesses = 0                        # ...and how many guesses at the microphone's beat this room has needed
+        self.turned = None                      # the last time a piece was lost, or put back, at a wrong moment
+        self.answer: list[tuple] = []           # of this answer, step by step: how loud the microphone, whether at its
+                                                # very top, how much was taken away (for the log)
         self.hush = -60.0                       # how loud the room is when nobody speaks (dB)
         self.clean = [np.zeros(STEP)] * 125     # what was left of the last 2.5 s: the person's words, whole
 
@@ -193,7 +204,11 @@ class Listener:
         log = [*self.follow.log, (self.k * 0.02, "lost, learning the room anew", 0.0, float(np.median(self.took[-200:])))]
         self.follow = Follow()
         self.follow.log = log
-        self.took, self.enough, self.fine, self.anew = [], [], [], self.k
+        self.took, self.enough, self.fine, self.anew, self.guesses = [], [], [], self.k, 0
+
+    def louder(self, times: float):
+        """The volume was changed, by this factor: nothing has to be learnt anew."""
+        self.follow.louder_by(times)
 
     @property
     def speaking(self) -> bool:
@@ -217,6 +232,16 @@ class Listener:
         self.k += 1
         self.clean = self.clean[1:] + [left]
         self.loud = self.loud[1:] + [10 * np.log10(np.mean(left * left) + 1e-12)]
+        if self.follow.turns and self.follow.turns[-1] != self.turned:
+            self.turned = self.follow.turns[-1]
+            if self.turned[1:] in ((0, 1), (2, 0), (2, 1)):     # lost: 45 ms on the way here, 45 ms until it was certain
+                self.clock.lost_at(self.clock.n - 0.09 * 48000)
+        if self.follow.found is True and not self.follow.sure and self.follow.heard_for > 150 and self.guesses < 3:
+            # An unknown room, and 3 s of her voice have not shown it: the pieces are put back at the worst moment, and
+            # half the time everything comes from elsewhere. Another guess, and from the beginning.
+            if self.clock.guess_again((0.5, 0.25, 0.5)[self.guesses]):
+                self.follow._forget()
+            self.guesses += 1
         if len(self.follow.log) != self.finds:  # she was not where she was believed to be: all that seemed odd was she
             self.finds, self.since = len(self.follow.log), self.k
             self.net.reset()
@@ -239,6 +264,7 @@ class Listener:
         if np.mean(a * a) > 3e-6:               # she is being played, and loud enough to say something (-55 dBFS)
             gone = 10 * np.log10((np.mean(b * b) + 1e-12) / (np.mean(left * left) + 1e-12))
             self.took = (self.took + [gone])[-3000:]
+            self.answer.append((np.mean((mic / 32768) ** 2), np.abs(mic).max() > 32000, gone))
             ok = bool(gone > self.GONE or self.loud[-1] < self.hush + self.HUSH)
             self.enough = (self.enough + [ok])[-self.LOST_FOR:]
             if ok or not self.follow.odd:       # what is odd may be a person, and says nothing about her
@@ -256,6 +282,15 @@ class Listener:
             return "back" if self.judge.drop() else None
         return self.judge.feed(self.p, self.follow.moved)
 
+
+    def told(self) -> str | None:
+        """One line about the answer just ended, if it was long enough to say something."""
+        a, self.answer = np.array(self.answer, float).reshape(-1, 3), []
+        if len(a) < 100:
+            return None
+        return (f"her answer arrived at {10 * np.log10(np.mean(a[:, 0]) + 1e-12):.0f} dBFS ({100 * np.mean(a[:, 1]):.0f} % of it at the "
+                f"microphone's limit), {np.median(a[:, 2]):.0f} dB taken away, nearly nothing for {100 * np.mean(a[:, 2] < 5):.0f} % "
+                f"of the time; the beat was put right {getattr(self.clock, 'set_right', 0)} times so far")
 
     def words(self) -> bytes:
         """What the person has said so far over her voice, from a moment before it began: 16 kHz PCM16, at a
@@ -337,6 +372,7 @@ def run(mic: str, speaker: str, net: str, state: str | None, keep: str | None, c
     tape: list[bytes] = []                      # the last 6 s, only with --keep
     kept_at, count = None, {"lower": 0, "stop": 0, "back": 0}
     fd, have, busy, steps, told, silent = record.stdout.fileno(), b"", 0.0, 0, time.monotonic(), 0
+    orders = [] if sys.stdin is None or sys.stdin.isatty() else [sys.stdin.fileno()]
     try:
         if not _join(mic, speaker):
             log.warning("the microphone or the speaker could not be joined to the recorder")
@@ -344,9 +380,20 @@ def run(mic: str, speaker: str, net: str, state: str | None, keep: str | None, c
         log.info("listening for an interruption: %s against %s%s%s", mic, speaker,
                  ", the room is known" if ears.follow.found == "again" else "", f", beat {beat:.2f}" if beat else "")
         while True:
-            if not select.select([fd], [], [], 5.0)[0]:
+            ready = select.select([fd, *orders], [], [], 5.0)[0]
+            if not ready:
                 log.warning("nothing was recorded for 5 s")
                 return 1
+            if orders and orders[0] in ready:   # {"louder": 1.5}
+                told_us = os.read(orders[0], 1 << 12)
+                orders = orders if told_us else []
+                for line in told_us.splitlines():
+                    try:
+                        ears.louder(float(np.clip(json.loads(line)["louder"], 0.05, 20.0)))
+                    except (ValueError, KeyError, TypeError):
+                        log.warning("an order was not understood")
+            if fd not in ready:
+                continue
             got = os.read(fd, 1 << 16)
             if not got:
                 log.warning("the recorder ended")
@@ -377,8 +424,11 @@ def run(mic: str, speaker: str, net: str, state: str | None, keep: str | None, c
                     tape = (tape + [piece])[-300:]
                     if kept_at == ears.k:
                         _tape(keep, tape)
-                if was and not ears.speaking and np.mean(ears.enough or [0]) > 0.6:     # never a room that takes nothing away
-                    memory.put(ears.follow.room())
+                if was and not ears.speaking:
+                    if np.mean(ears.enough or [0]) > 0.6:       # never a room that takes nothing away
+                        memory.put(ears.follow.room())
+                    if line := ears.told():
+                        log.info(line)
             for entry in ears.follow.log:
                 log.info("her voice at the microphone: %s, %.1f ms late (%.2f)", entry[1], entry[2], entry[3])
             ears.follow.log.clear()
@@ -432,8 +482,25 @@ class CutIn:
     def __init__(self, on_word, state: str | None = None, keep: str | None = None, clock: bool = False):
         self.on_word, self.state, self.keep, self.clock = on_word, state, keep, clock
         self._task = self._proc = None
+        self._volume = self._loop = None
+
+    def volume(self, now: float):
+        """The speaker's volume is `now` (0 to 1, as PipeWire counts: the sound's strength is its cube). From any
+        thread. What goes to the speaker does not show it, so the listener has to be told."""
+        before, self._volume = self._volume, max(float(now), 0.01)
+        if before and before != self._volume and self._loop and not self._loop.is_closed():
+            self._loop.call_soon_threadsafe(self._tell, {"louder": (self._volume / before) ** 3})
+
+    def _tell(self, order: dict):
+        p = self._proc
+        if p and p.returncode is None and p.stdin:
+            try:
+                p.stdin.write(json.dumps(order).encode() + b"\n")
+            except (OSError, RuntimeError):
+                log.warning("the listener could not be told of the new volume")
 
     async def start(self, mic: str, speaker: str):
+        self._loop = asyncio.get_running_loop()
         await self.stop()
         self._task = asyncio.create_task(self._run(mic, speaker))
 
@@ -455,7 +522,7 @@ class CutIn:
         while True:
             self._proc = p = await asyncio.create_subprocess_exec(
                 sys.executable, "-m", "anve_device.cutin", "--mic", mic, "--speaker", speaker, *more,
-                stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, limit=1 << 20)
+                stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, limit=1 << 20)
             async for line in p.stdout:
                 try:
                     word = json.loads(line)

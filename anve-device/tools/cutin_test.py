@@ -64,6 +64,22 @@ def played(x, h, skip_at=None, skip_ms=20.0):
     return y * 10 ** (-15 / 20) / np.std(y[np.abs(y) > 0.1 * np.abs(y).max()])      # as loud as on the owner's box at 70 %
 
 
+def faulty(y, ppm=2900.0, over=100.0):
+    """What the microphone of the owner's box makes of the sound `y`: its clock runs 0.3 % too fast, and it loses 256
+    samples whenever it has 256 too many, always at one place of its own grid of 768. Also: where it lost them (s)."""
+    e = ppm * 1e-6
+    x = np.interp(np.arange(int(len(y) * (1 + e)) - 2) / (1 + e), np.arange(len(y)), y)
+    keep, at, lost = np.ones(len(x), bool), 311, []
+    while at + 1024 < len(x):
+        over += e * 768
+        if over >= 256:
+            keep[at:at + 256] = False
+            lost.append((at - 256 * len(lost)) / 48000)
+            over, at = over - 256, at + 256
+        at += 768
+    return x[keep], lost
+
+
 def follow_alone(x, y, known=None):
     f, a, b = Follow(known), Front(), Front()
     before, after, none = [], [], np.zeros(STEP, bool)
@@ -153,6 +169,32 @@ def test_listener(x, h, other):
     check("a healthy microphone with small gaps is left alone: still heard over her", np.median(e.took) > 12
           and any(w == "stop" and at < t < at + 1.2 for w, t in got) and not any(w == "stop" and t < at for w, t in got),
           f"{np.median(e.took):.0f} dB, {got[:6]}")
+    # The microphone of the owner's box, from being switched on: the room is known, but not the moment of the next loss,
+    # and half the losses cannot be heard. Until 23 Dec 2026 the pieces were then put back at wrong moments for good:
+    # interrupting worked for some minutes, and then only now and then.
+    e = C.Listener(C.Net(net), clock=False)
+    for i in range(0, 12 * 48000, 960):
+        e.feed(y[i:i + 960] * 32767, x[i:i + 960] * 32767)
+    known = e.follow.room()
+    for name, times, told in (("", 1.0, True), (", and the volume is changed", 1.8, True),
+                              (", and somebody turns the speaker's knob", 0.5, False)):
+        bad = played(x, h)
+        bad[8 * 48000:] *= times
+        bad += np.random.default_rng(8).standard_normal(len(bad)) * 10 ** (-62 / 20)
+        there = 17.0
+        bad[int(there * 48000):int(there * 48000) + len(o)] += o
+        bad, lost = faulty(np.clip(bad, -1, 1))
+        e, got = C.Listener(C.Net(net), 256 / 0.0030 / 768, known, True), []
+        for i in range(0, min(len(bad), len(x)) - 959, 960):
+            if told and times != 1.0 and i == 8 * 48000:
+                e.louder(times)
+            if e.feed(bad[i:i + 960] * 32767, x[i:i + 960] * 32767) == "stop":
+                got.append(round(i / 48000, 2))
+        put = [(k - e.clock.due_was) % e.clock.period for k in [(q * 48000 - e.clock.place) / 768 for q in lost[-3:]]]
+        check(f"a microphone that loses a piece every 1.8 s, put back at a guess{name}: the beat is put right, and a person is heard",
+              e.clock.set_right > 0 and any(there < t < there + 1.2 for t in got) and not [t for t in got if t < there]
+              and np.median(e.took[-400:]) > 10 and not e.clock.late,
+              f"{np.median(e.took[-400:]):.0f} dB, put right {e.clock.set_right} times, off by {np.round(np.minimum(put, e.clock.period - np.array(put)), 1)} steps, {got[:4]}")
     # the box is moved while she speaks: another room, and 8 dB louder at the microphone
     moved, there = y.copy(), 21.0
     moved[5 * 48000:] = (played(x, room(9)) * 2.5 + np.random.default_rng(4).standard_normal(len(x)) * 10 ** (-62 / 20))[5 * 48000:]

@@ -675,6 +675,8 @@ class Device:
                                capture_output=True)
                 subprocess.run(["wpctl", "set-mute", str(n["id"]), "0"], capture_output=True)
                 log.info("speaker volume set to %.0f %%", want * 100)
+                if getattr(self, "cutin", None):
+                    self.cutin.volume(want)
         if self.media:
             self.media.set_speaker(want)
             if self.media.cap < 1.0:

@@ -37,6 +37,9 @@ SEEN = 20 * FINE            # how far around the expected timing each step looks
 LAGS = np.arange(-SEEN, SEEN + 1)
 RING = 24000                # samples of what was sent that are kept (3 s)
 TAPS, PHASES = 16, 128      # reading between the samples
+#: The three ways a piece lost by the microphone (micclock.py) can stand just now, in samples (5.33 ms): put back
+#: rightly; lost and not put back yet; put back, though nothing was missing yet.
+SIDES = np.array([0.0, -256 / 6, 256 / 6])
 #: pitch bands of the detector (Hz)
 EDGES = np.array([200, 300, 400, 520, 650, 800, 970, 1160, 1380, 1630, 1910, 2230, 2600, 3000,
                   3450, 3950])
@@ -165,6 +168,7 @@ class Follow:
     FREE = 100             # steps of doubt after which the room may be learnt anew (2 s)
     DRIFT = 2e-5           # how quickly the room itself is allowed to change
     BEST = 0.01            # never expect to remove more than 20 dB: a hair's slip of the timing must not look like a person
+    CLEAR, MOST, TURN = 10.0, 6.0, 8.0     # what one step can say about the side, at most, and what a change of side costs
 
     def __init__(self, room: dict | None = None):
         self.blocks = ROOM // STEP
@@ -174,8 +178,13 @@ class Follow:
         self.ring = np.zeros(RING)                                    # what was sent, the newest last
         self.n = 0                                                    # samples received
         self.ears = np.zeros(50 * STEP)                               # the last second of the microphone
-        self.pieces = np.zeros((self.blocks, BINS), complex)          # what was sent, at the timing it arrived with
-        self.was = np.zeros(STEP)
+        self.pieces = np.zeros((3, self.blocks, BINS), complex)       # what was sent, at the timing it arrived with, for each side
+        self.was = np.zeros((3, STEP))
+        self.side, self.belief = 0, np.array([0.0, -8.0, -8.0])       # which of the three it is, and what speaks for each
+        self.stays = 0                                                # steps of her voice since that changed
+        self.fits = 0.0                                               # how much of the last second was explained well (0 to 1)
+        self.sure, self.strange = False, 0                            # the room is well known; searches that found nothing
+        self.turns: list[tuple[int, int, int]] = []                   # (sample, side before, side after), the last ones
         self.when = np.zeros(self.blocks + 2) + 6 * LEAD              # the delay at the end of each step, newest last
         self.timing = Timing(self.when[-1])
         self.noise = np.full(BINS, 1e-5)
@@ -187,6 +196,7 @@ class Follow:
             self.W, self.P, self.usual = (np.array(room[k]) for k in ("W", "P", "usual"))
             self.when[:] = float(room["delay"])
             self.heard_for, self.found = self.LEARN + 1, "again"
+            self.kept, self.kept_usual, self.sure = self.W.copy(), self.usual.copy(), True
         self.log: list[tuple] = []
 
     def _forget(self):
@@ -194,15 +204,20 @@ class Follow:
         self.P = self.can_be.copy()
         self.usual = np.full(BINS, 0.3)                               # the leftover against her echo, per pitch
         self.recent = np.zeros(BINS)
-        self.kept = None                                              # the room as it was when everything last fitted
+        self.kept = self.kept_usual = None                            # the room as it was when everything last fitted
         self.heard_for = self.doubt = self.good = self.since = self.active = 0
-        self.guess, self.fitted = None, -1
+        self.guess, self.knob, self.fitted = None, None, -1
 
     def room(self) -> dict | None:
         """What is worth remembering for the next talk; None while there is nothing yet."""
         if self.found is not True or self.kept is None:
             return None
-        return {"W": self.kept, "P": self.P, "usual": self.usual, "delay": self.when[-1]}
+        return {"W": self.kept, "P": self.P, "usual": self.usual, "delay": self.now}
+
+    @property
+    def now(self) -> float:
+        """How late her voice arrives just now (samples, less LEAD)."""
+        return float(self.when[-1] + SIDES[self.side])
 
     # ------------------------------------------------------------------ reading what was sent
 
@@ -219,23 +234,42 @@ class Follow:
         """After a correction: the last `fix` steps are read again with what is known now."""
         if fix >= self.when.size:
             self.when[:] = delay
-        else:
+        elif fix:
             a = self.when[-1 - fix]
             self.when[-fix:] = a + (delay - a) * np.arange(1, fix + 1) / (fix + 1)
         end = self.n - STEP
         n = np.arange(end - (self.blocks + 1) * STEP, end)
         at = end + (np.arange(self.when.size) - self.when.size + 1) * STEP
-        p = self._sent(n - np.interp(n + 1, at, self.when)).reshape(-1, STEP)
-        self.pieces = rfft(np.concatenate([p[:-1], p[1:]], 1), axis=1)[::-1]
-        self.was = p[-1]
+        n = n - np.interp(n + 1, at, self.when)
+        p = self._sent((n - SIDES[:, None]).ravel()).reshape(3, -1, STEP)
+        self.pieces = rfft(np.concatenate([p[:, :-1], p[:, 1:]], 2), axis=2)[:, ::-1]
+        self.was = p[:, -1]
 
     def _predict(self, delay: float):
-        """What she should sound like in this step, if her voice comes this late."""
+        """What she should sound like in this step, if her voice comes this late: for each side."""
         a = self.when[-1]
-        n = np.arange(self.n - STEP, self.n)
-        new = self._sent(n - a - (delay - a) * np.arange(1, STEP + 1) / STEP)
-        x = rfft(np.concatenate([self.was, new]))
-        return new, x, irfft(x * self.W[0] + (self.pieces[:-1] * self.W[1:]).sum(0))[STEP:]
+        n = np.arange(self.n - STEP, self.n) - a - (delay - a) * np.arange(1, STEP + 1) / STEP
+        new = self._sent((n - SIDES[:, None]).ravel()).reshape(3, STEP)
+        x = rfft(np.concatenate([self.was, new], 1), axis=1)
+        return new, x, irfft(x * self.W[0] + (self.pieces[:, :-1] * self.W[1:]).sum(1), axis=1)[:, STEP:]
+
+    def _choose(self, left: np.ndarray):
+        """Which side is it? `left`: how much each would leave of this step. One clear moment is not enough, two or
+        three are: her voice repeats about every 5 ms by itself. After 3 s on one side that one is the middle."""
+        self.belief = np.maximum(self.belief, self.belief.max() - self.TURN)
+        self.belief -= np.minimum(self.CLEAR * np.log(left / left.min()), self.MOST)
+        self.belief -= self.belief.max()
+        side = int(np.argmax(self.belief))
+        self.stays += 1
+        if side != self.side:
+            self.turns = (self.turns + [(self.n, self.side, side)])[-50:]
+            self.side, self.stays, self.doubt, self.guess = side, 0, 0, None
+        elif side and self.stays > 150:
+            by = SIDES[side]
+            self.when = self.when + by
+            self.timing.centre += by
+            self.side, self.stays, self.belief = 0, 0, np.array([0.0, -self.TURN, -self.TURN])
+            self._again(0, self.when[-1])
 
     # ------------------------------------------------------------------ finding her
 
@@ -252,13 +286,20 @@ class Follow:
         j = int(np.argmax(np.abs(g)))
         return float(most - j), float(abs(g[j]) / np.sqrt(np.mean(g ** 2)))
 
+    def louder_by(self, times: float):
+        """The speaker's volume was changed: from now on her voice arrives this many times as loud."""
+        self.W = self.W * times
+        self.P = self.P * times ** 2
+        if self.kept is not None:
+            self.kept = self.kept * times
+
     def _skipped(self, reach: int = 480, size: int = 12 * STEP) -> tuple[int, float, float]:
         """With the remembered room: by how much later she would explain the last 240 ms best, how
         well, and how well it fits as it is."""
         h = irfft(self.W if self.kept is None else self.kept, axis=1)[:, :STEP].ravel()
         h[1000:] = 0
-        early = int(np.clip(self.when[-1] - 2 * TAPS, 0, reach))      # nothing can come before it was sent
-        x = self._sent(np.arange(self.n - size - reach - ROOM + 1, self.n + early) - self.when[-1])
+        early = int(np.clip(self.now - 2 * TAPS, 0, reach))           # nothing can come before it was sent
+        x = self._sent(np.arange(self.n - size - reach - ROOM + 1, self.n + early) - self.now)
         m = 1 << int(np.ceil(np.log2(x.size)))
         y = irfft(rfft(x, m) * rfft(h, m), m)[ROOM - 1:x.size]
         d = self.ears[-size:]
@@ -271,7 +312,7 @@ class Follow:
         return reach - j, float(g[j]), float(g[reach - 8:reach + 9].max())
 
     def _look_for_her(self, new: np.ndarray, x: np.ndarray):
-        speaking = np.mean(new * new) > 1e-6
+        speaking = np.mean(new[0] * new[0]) > 1e-6
         self.active += int(speaking)
         if self.found == "again" and speaking and self.active in (13, 18, 24, 32, 42, 55, 70):
             later, fit, _ = self._skipped(800)
@@ -293,7 +334,7 @@ class Follow:
                 self.timing = Timing(delay - LEAD)
                 self.found = True
                 self.log.append((self.n / RATE, "found", delay / 8, clear))
-        self.pieces = np.concatenate([x[None], self.pieces[:-1]])
+        self.pieces = np.concatenate([x[:, None], self.pieces[:, :-1]], 1)
         self.was = new
         self.when = np.append(self.when[1:], self.when[-1])
 
@@ -325,13 +366,19 @@ class Follow:
             _, _, y = self._predict(base)
             Y = rfft(y * ok, FFT)
             Yp = np.abs(Y) ** 2
-            w = (1 / (_smooth(self.usual * Yp) + self.noise + TINY))[USED]
-            C = np.zeros(BINS, complex)
-            C[USED] = np.conj(Y[USED]) * D[USED] * w
-            c = irfft(C, FINE * FFT) * FINE * FFT
-            both = np.concatenate([c[-SEEN:], c[:SEEN + 1]]) / w.size
-            alone = np.sum((np.abs(D[USED]) ** 2 + Yp[USED]) * w) / w.size
-            self.timing.see(base, np.maximum(alone - both, 0.3) + 0.7)
+            i = self.side
+            w = (1 / (_smooth(self.usual * Yp[i]) + self.noise + TINY))[USED]
+            C = np.zeros((3, BINS), complex)
+            C[:, USED] = np.conj(Y[:, USED]) * D[USED] * w
+            c = irfft(C, FINE * FFT, axis=1) * FINE * FFT
+            both = np.concatenate([c[:, -SEEN:], c[:, :SEEN + 1]], 1) / w.size
+            alone = np.sum((np.abs(D[USED]) ** 2 + Yp[:, USED]) * w, 1) / w.size
+            left = np.maximum(alone[:, None] - both, 0.3) + 0.7
+            if self.sure:                                             # by the side that fits this very step best: by a wrong
+                best = left.min(1)                                    # one it would run off at once
+                i = int(np.argmin(best)) if best.min() < 0.8 * best[i] else i
+            if left[i].min() < 0.7 * (alone[i] + 0.7):                # else she is not there at all: it would only drift
+                self.timing.see(base, left[i])
         delay = self.timing.best()
         step = self.n // STEP
         if abs(delay - base) > 0.25:                                  # not where it was believed to be
@@ -342,10 +389,19 @@ class Follow:
         Yp = np.abs(rfft(y * ok, FFT)) ** 2
         Ep = np.abs(rfft(e, FFT)) ** 2
         expect = _smooth(self.usual * Yp) + self.noise + TINY
-        self.her = bool(Yp[USED].sum() > 8 * self.noise[USED].sum())
+        s = self.side
+        self.her = bool(Yp[s][USED].sum() > 8 * self.noise[USED].sum())
+        if self.her and self.sure:                                    # which side it is shows only where the room is known
+            left = np.mean((Ep / expect[s])[:, USED], 1) + 0.7
+            self._choose(left)
+            s = int(np.argmin(left))                                  # for this step the one that leaves least, whatever is believed
+        same = s == self.side
+        y, e, Yp, Ep, expect = y[s], e[s], Yp[s], Ep[s], expect[s]
         J = float(np.mean(np.minimum(Ep[USED] / expect[USED], 60)))
         self.odd = J > self.HOLD and not young
-        self.heard_for += int(np.mean(new * new) > 1e-6)
+        if self.her:
+            self.fits += 0.05 * (float(Ep[USED].sum() < 0.2 * Yp[USED].sum() + 3 * self.noise[USED].sum()) - self.fits)
+        self.heard_for += int(np.mean(new[s] * new[s]) > 1e-6)
         self.since += 1
         skipped = False
         if self.her:
@@ -355,15 +411,18 @@ class Follow:
             if not self.odd:
                 self.fitted = step
             if self.good >= 20 and not young:
-                self.kept, self.good = self.W.copy(), 0
-            if self.doubt >= 8 and self.since >= (4 if self.guess is not None else 10):
+                self.good = 0
+                if self.fits > 0.7 or not self.sure and self.kept is None:
+                    self.kept, self.kept_usual, self.sure = self.W.copy(), self.usual.copy(), self.fits > 0.7
+            if self.doubt >= 8 and self.stays > 14 and self.since >= (4 if self.guess is not None else 10):
                 skipped = self._doubt(delay)
         if skipped:
             new, x, y = self._predict(self.when[-1])
+            y = y[0]
             e = (heard - y) * ok
-        else:
-            self._learn(x, new, e, Ep, Yp, expect, young)
-        self.pieces = np.concatenate([x[None], self.pieces[:-1]])
+        elif same:
+            self._learn(x[s], new[s], e, Ep, Yp, expect, young)
+        self.pieces = np.concatenate([x[:, None], self.pieces[:, :-1]], 1)
         self.was = new
         return e, y, expect @ _BANDS
 
@@ -382,29 +441,61 @@ class Follow:
         if self.found is True:
             self.timing.move()
         self.pieces[:] = 0
-        self.was = np.zeros(STEP)
+        self.was = np.zeros((3, STEP))
+        self.belief = np.maximum(self.belief, -3.0)                   # what happens meanwhile is not seen
         self.when = np.append(self.when[1:], self.when[-1])
         self.odd = self.her = False
         self.doubt = 0
         return heard, np.zeros(STEP), (self.noise + TINY) @ _BANDS
 
     def _doubt(self, delay: float) -> bool:
-        """Nothing fits: has the speaker skipped? Believed when the same answer comes twice."""
+        """Nothing fits. Has the speaker skipped, was a piece lost or put back unseen, was the volume changed? The room
+        as it was when everything fitted shows it. True: the memory was read again."""
         self.since = 0
         later, fit, now = self._skipped()
-        if not (fit > 0.45 and fit * fit - now * now > 0.15 and abs(later) > 10):
+        if abs(later) <= 10 or fit * fit - now * now <= 0.15 or fit <= 0.45:
+            if now > 0.5:                                             # she is where she was believed to be
+                self.strange = 0
+                if fit > 0.85 and abs(np.log(self.louder)) > 0.35:    # only 3 dB louder or softer, twice the same:
+                    before, self.knob = self.knob, (self.louder, self.n)
+                    if before and abs(np.log(self.louder / before[0])) < 0.12 and self.n - before[1] < 3 * RATE:
+                        self.log.append((self.n / RATE, "at another loudness", 20 * np.log10(self.louder), fit))
+                        self.W = self.kept.copy() if self.kept is not None else self.W
+                        self.louder_by(self.louder)                   # somebody turned a knob
+                        self.doubt, self.guess, self.knob = 0, None, None
+            else:
+                self.strange += 1
+                if self.strange > 8:                                  # for 2 s nothing has explained it: another room
+                    self.sure, self.strange = False, 0
+            return False
+        self.strange = 0
+        by = float(np.sign(later)) * SIDES[2]
+        to = SIDES[self.side] + by
+        if self.sure and abs(later - by) < 18 and abs(to) < 50:       # only a piece lost or put back, seen late
+            side = int(np.argmin(np.abs(SIDES - to)))
+            self.turns = (self.turns + [(self.n, self.side, side)])[-50:]
+            self.side, self.stays, self.doubt, self.guess = side, 0, 0, None
+            self.belief = np.full(3, -self.TURN)
+            self.belief[side] = 0.0
+            self._back()
             return False
         before, self.guess = self.guess, (later, self.n)
         if before is None or abs(later - before[0]) > 8 or self.n - before[1] > 3 * RATE:
-            return False
-        self.timing = Timing(delay + later)
+            return False                                              # believed when the same answer comes twice
+        delay += SIDES[self.side] + later
+        self.side, self.stays, self.belief = 0, 0, np.array([0.0, -self.TURN, -self.TURN])
+        self.timing = Timing(delay)
         self.when = np.insert(self.when[:-1], 0, 0.0)                 # as before this step
-        self._again(self.when.size, delay + later)
-        if self.kept is not None:
-            self.W = self.kept.copy()
+        self._again(self.when.size, delay)
+        self._back()
         self.doubt, self.guess = 0, None
         self.log.append((self.n / RATE, "skipped", later / 8, fit))
         return True
+
+    def _back(self):
+        """What was learnt while nothing fitted is worth nothing."""
+        if self.kept is not None:
+            self.W, self.usual = self.kept.copy(), self.kept_usual.copy()
 
     def _learn(self, x, new, e, Ep, Yp, expect, young):
         may = not self.odd or self.doubt > self.FREE
@@ -412,15 +503,16 @@ class Follow:
         self.recent = 0.6 * self.recent + 0.4 * (np.minimum(s, 4 * expect) if self.odd else s)
         if self.her and may:                                          # the usual leftover: a few bad moments must not raise it
             change = np.exp((0.12 if young else 0.04) * np.tanh(np.log((s + TINY) / expect)))
+            most = np.minimum(1.0, 4 * self.kept_usual + 0.02) if self.sure else 1.0   # a bad fit must not become the usual one
             self.usual = np.where(self.usual * Yp > self.noise,
-                                  np.clip(self.usual * change, self.BEST, 1.0), self.usual)
+                                  np.clip(self.usual * change, self.BEST, most), self.usual)
         if not self.her:
             self.noise = np.where(s < self.noise, 0.8 * self.noise + 0.2 * s,
                                   np.minimum(self.noise * 1.02, s)) + 1e-10
         self.P = self.P + self.DRIFT * np.minimum(self.can_be, _smooth(np.abs(self.W) ** 2) + 0.01 * self.can_be)
         if not (may and (self.her or young) and np.mean(new * new) > 1e-8):
             return
-        X = np.concatenate([x[None], self.pieces[:-1]])
+        X = np.concatenate([x[None], self.pieces[self.side][:-1]])
         power = np.abs(X) ** 2
         E = rfft(np.concatenate([np.zeros(STEP), e]))
         rest = np.maximum(_smooth(np.abs(E) ** 2), 0.5 * self.recent)

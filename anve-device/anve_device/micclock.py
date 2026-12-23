@@ -35,6 +35,7 @@ IS_WORTH = np.array([-1.3, -1.2, -0.7, -0.5, 0.8, 2.3, 3.3, 3.9, 4.9, 6.6, 8.7])
 STRAY = (0.76, 0.12)       # a drop falls on the beat's exact step, or on the one before or after it
 HEARD = 3.9                # evidence (in nats) from which a drop counts as heard
 SURE_AGAIN = 20.0          # the same for a beat near one learnt before
+NEAR = 0.07                # how far the beat of a microphone may be from the one learnt before
 SURE = 34.0                # evidence for a whole beat before anything is changed: about 5e8 beats are possible (20 nats)
 
 
@@ -113,6 +114,12 @@ class MicClock:
         self.due_was = self.score = 0.0
         self._lately: list[float] = []                      # the evidence at the last few drops
         self._doubt = False                                 # looking for the beat again while following this one
+        self._shown: list[float] = []                       # the last losses somebody else has seen (grid steps)
+        self.set_right = 0                                  # how often they put the beat right
+        if period and look:                                 # the fault is known: put back from the start, at a guess, until
+            self.period, self.place = float(period), 0      # the beat is heard or shown (`lost_at`)
+            self.due_was, self._given, self._doubt = 0.0, 0, True
+            self._expect(self.period)
 
     @property
     def _reserve(self) -> int:
@@ -269,6 +276,8 @@ class MicClock:
         w = np.exp(score - score.max())
         w /= w.sum()
         self.period = float((w.sum(1) * P).sum())
+        if self.known:
+            self.period = float(np.clip(self.period, self.known * (1 - NEAR), self.known * (1 + NEAR)))
         self.due_was = drop + float((w * F[None, :]).sum())
         self.due = self.due_was + self.period
         nxt = np.ceil(drop + F[None, :] + P[:, None]).astype(int)
@@ -278,6 +287,61 @@ class MicClock:
             for d, k in ((0, STRAY[0]), (-1, STRAY[1]), (1, STRAY[1])):
                 if c * k > 1e-4:
                     self._chance[s + d] = self._chance.get(s + d, 0.0) + c * k
+
+    def _expect(self, due: float):
+        self.due, d = due, int(np.ceil(due))
+        self._chance = {d: STRAY[0], d - 1: STRAY[1], d + 1: STRAY[1]}
+
+    def guess_again(self, by: float) -> bool:
+        """Put the pieces back `by` beats later from now on: nothing speaks for the present guess."""
+        if not self.locked:
+            return False
+        self._shown = []
+        self._beat_at(self.due_was + by * self.period)
+        return True
+
+    def _beat_at(self, step: float):
+        """From now on the pieces are lost at this grid step and at every beat before and after it."""
+        now = (self.n - self.place) / GRID
+        self.due_was = step - np.ceil((step - now - 1) / self.period) * self.period     # the last one that is past
+        while self.due_was + self.period < now + 1:
+            self.due_was += self.period
+        self._expect(self.due_was + self.period)
+        self._heard_at = [0.0] * len(self._heard_at)                    # what was heard at the wrong moments says nothing
+        self._doubt, self._blocks, self._lately = False, [], []
+        # read on where the beat put right says that the reserve will be right: whole pieces more or less, at once
+        since = (now - self.due_was) * GRID * self.ppm * 1e-6
+        off = (self.wrote + self.held.size - self.pos) - (self._reserve - since)
+        pieces = int(np.ceil(-off / DROP - 0.05))                       # rather a little more in hand than too little
+        for _ in range(pieces):
+            self._append(np.zeros(DROP), made=True)
+        self.pos += DROP * max(0, -pieces)
+        self._off = off + DROP * pieces
+
+    def lost_at(self, sample: float):
+        """Somebody who knows better saw a piece being lost at about this sample received: ANVE's own voice comes back
+        5.33 ms earlier from there on (follow.py). Half the drops cannot be heard, and when some sound is lost on the way
+        the whole grid moves: then nothing is heard any more, and the beat runs on wrongly for good (the owner's box on
+        22 and 23 Dec 2026: 0 to 7 of 200 heard). The last few that lie on one beat put it right."""
+        if not self.locked:
+            return
+        step = (sample - self.place) / GRID
+        before, self._shown = [s for s in self._shown if 0.5 < (step - s) / self.period < 12.5], (self._shown + [step])[-8:]
+        best = (0, 0.0, 0)
+        for s in before:                                    # the beat through this one and an earlier one: how many lie on it?
+            beats = round((step - s) / self.period)
+            P = (step - s) / max(beats, 1)
+            if beats and abs(P / (self.known or self.period) - 1) < NEAR:
+                best = max(best, (sum(abs((step - q + P / 2) % P - P / 2) < 2.5 for q in before), beats, P))
+        agree, beats, P = best
+        if not agree or 2 * agree < len(before):
+            return
+        self.period += (P - self.period) * min(1.0, beats / 4)          # the further apart, the better they show the beat
+        off = (step - self.due + self.period / 2) % self.period - self.period / 2
+        if abs(off) < 1.5:
+            return
+        self.set_right += 1
+        self._beat_at(step)
 
     def _bridge(self):
         """The 256 missing samples: the sound before them carried on, bent to meet the sound after."""
@@ -319,6 +383,8 @@ class MicClock:
         E = np.array(self._blocks)
         T = E.shape[0]
         best = (0.0,)
+        # It warms up and cools down, but it is the same microphone: another beat than its own is a coincidence.
+        low, high = (self.known * (1 - NEAR), self.known * (1 + NEAR)) if self.known else (self.SHORTEST, self.LONGEST)
         many = (E > HEARD).sum(0)
         for place in np.argsort(np.where(E > HEARD, E, 0).sum(0))[::-1][:24]:
             if many[place] < 3:
@@ -332,7 +398,7 @@ class MicClock:
                 for j in range(i + 1, len(hits)):
                     for m in range(1, 13):
                         P = (hits[j] - hits[i]) / m
-                        if not self.SHORTEST <= P <= self.LONGEST or (round(P, 1), hits[i] % max(1, round(P))) in seen:
+                        if not low <= P <= high or (round(P, 1), hits[i] % max(1, round(P))) in seen:
                             continue
                         seen.add((round(P, 1), hits[i] % max(1, round(P))))
                         k = np.arange(-np.floor(hits[i] / P), np.floor((T - 1 - hits[i]) / P) + 1)
