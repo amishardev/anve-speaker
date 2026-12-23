@@ -57,12 +57,21 @@ on a real box on 22 Dec 2026):
 - **Too loud at the microphone.** Her voice should arrive at about -17 dBFS. At -4 dBFS the microphone is overloaded and
   nobody can be heard over her: turn `speaker_volume` down (0.70 to 0.35 there) or move the microphone away.
 - **The box was moved.** It learns the room from about 12 s of her voice and keeps it in `cutin-room.npz` in the state
-  folder. The log says "her voice goes down by N dB": 15 or more is good, 5 is hopeless.
+  folder. The log says "her voice goes down by N dB": 15 or more is good, 5 is hopeless. When hardly anything of her can
+  be taken away any more, the listener says "lost, learning the room anew" and starts again by itself.
+- **The microphone's clock.** It is corrected only with `[audio] mic_clock_repair = true`. The cheap microphone on our box
+  needs that; a healthy one must do without, or nobody is heard over her.
+- **She speaks on for 8 s** after two mistakes in one answer (she stopped, and nobody had spoken). That is on purpose.
 - **The request was taken by a local skill.** "Sunao" is music only when it sounds like music (`nlu.py`).
 
 **A network that loses calls.** `anvebox_agent/cloud/dial.py` opens a second line after 0.7 s and uses the first that is
-answered. On a campus network 28 of 40 lines opened before, 40 of 40 with it. A wake is given up after 8 s, not 3, and a
-line that dies in the middle of a talk ends it within 14 s.
+answered. On a campus network 28 of 40 lines opened before, 40 of 40 with it. A wake is given up after 8 s, not 3.
+
+**A line that dies in the middle of a talk** is noticed after about 4 s, and the box calls again by itself for up to 20 s
+(`boxvoice.py`; log: "the line broke in the middle of the talk", "calling again"). What the person had said and ANVE had
+not begun to answer is sent once more; if her answer broke off, a chime says that she is there again. Only when all that
+fails does she say that the connection dropped. The cloud's half is ANVE Box's decision D266: it lets go of the talk on
+the dead line at once, and says a goodbye again that the box missed.
 
 ## Install
 
