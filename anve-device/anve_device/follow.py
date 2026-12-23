@@ -210,6 +210,10 @@ class Follow:
         self.usual = np.full(BINS, 0.3)                               # the leftover against her echo, per pitch
         self.recent = np.zeros(BINS)
         self.kept = self.kept_usual = None                            # the room as it was when everything last fitted
+        self.sure, self.strange, self.fits = False, 0, 0.0            # so it is not known well any more either
+        self.rough, self.inplace = 1.0, 0
+        self.side, self.stays, self.belief = 0, 0, np.array([0.0, -self.TURN, -self.TURN])
+        self.gain, self.agree, self.wild, self.cut = 1.0, np.zeros(2), 0.0, 0.0
         self.heard_for = self.doubt = self.good = self.since = self.active = 0
         self.guess, self.knob, self.fitted = None, None, -1
 
@@ -289,7 +293,7 @@ class Follow:
         g = irfft(c, m)
         g = np.append(g[-most:], g[:1])[::-1]                         # g[j]: the ears are j..most later
         j = int(np.argmax(np.abs(g)))
-        return float(most - j), float(abs(g[j]) / np.sqrt(np.mean(g ** 2)))
+        return float(most - j), float(abs(g[j]) / (np.sqrt(np.mean(g ** 2)) + 1e-12))
 
     def louder_by(self, times: float):
         """The speaker's volume was changed: from now on her voice arrives this many times as loud."""

@@ -215,6 +215,21 @@ def test_listener(x, h, other):
               e.clock.set_right > 0 and any(there < t < there + 1.2 for t in got) and not [t for t in got if t < there]
               and np.median(e.took[-400:]) > 10 and not e.clock.late,
               f"{np.median(e.took[-400:]):.0f} dB, put right {e.clock.set_right} times, off by {np.round(np.minimum(put, e.clock.period - np.array(put)), 1)} steps, {got[:4]}")
+    # The room is not the one it remembers, not even nearly: it starts from the beginning. (Until 23 Dec 2026, 15:00, it
+    # ended with an error instead, after a second and a half of her voice, again and again.)
+    g = np.random.default_rng(12)
+    hall = g.standard_normal(12000) * 10 ** (-3 * np.arange(12000) / 48 / 200) * 0.03
+    m = np.fft.irfft(np.fft.rfft(np.roll(x, 60 * 48), 1 << 21) * np.fft.rfft(hall, 1 << 21), 1 << 21)[:len(x)]
+    m = m * 10 ** (-20 / 20) / np.std(m[np.abs(m) > 0.1 * np.abs(m).max()]) + g.standard_normal(len(x)) * 10 ** (-55 / 20)
+    m[int(at * 48000) + 6 * 48000:int(at * 48000) + 6 * 48000 + len(o)] += o * 1.5
+    e, got = C.Listener(C.Net(net), 256 / 0.0030 / 768, known, True), []
+    e.clock = C.NoFault()
+    for i in range(0, len(x) - 959, 960):
+        w = e.feed(m[i:i + 960] * 32767, x[i:i + 960] * 32767)
+        if w == "stop":
+            got.append(round(i / 48000, 2))
+    check("a room it does not recognise at all: it is learnt from the beginning, and a person is heard", e.follow.found is True
+          and any(at + 6 < t < at + 7.2 for t in got), f"{np.median(e.took[-200:]):.0f} dB, {[(q[1], round(q[0], 1)) for q in e.follow.log]}, {got[:4]}")
     # nothing of her can be taken away, whatever the reason: then her voice is left alone. On 23 Dec 2026, at 55 % volume,
     # she turned herself down 26 times in 11 answers: it sounded like a broken speaker.
     g = np.random.default_rng(11)
