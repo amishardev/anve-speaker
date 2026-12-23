@@ -115,7 +115,7 @@ class MicClock:
         self._lately: list[float] = []                      # the evidence at the last few drops
         self._doubt = False                                 # looking for the beat again while following this one
         self._shown: list[float] = []                       # the last losses somebody else has seen (grid steps)
-        self.set_right = 0                                  # how often they put the beat right
+        self.set_right = self.shown = 0                     # how often they put the beat right; how often four or more agreed
         if period and look:                                 # the fault is known: put back from the start, at a guess, until
             self.period, self.place = float(period), 0      # the beat is heard or shown (`lost_at`)
             self.due_was, self._given, self._doubt = 0.0, 0, True
@@ -130,6 +130,11 @@ class MicClock:
     @property
     def locked(self) -> bool:
         return self.period is not None
+
+    @property
+    def proven(self) -> bool:
+        """Is this beat worth remembering: really heard lately, or shown again and again?"""
+        return self.locked and (self.shown >= 3 or len(self.log) >= 40 and sum(o > HEARD for _, o in self.log) > len(self.log) / 5)
 
     @property
     def ppm(self) -> float:
@@ -253,6 +258,10 @@ class MicClock:
         """Fits the beat to all evidence of the last minutes. The microphone drops when its
         store is full, at the first grid step after that: given the beat, every step is known
         exactly. From the best fits come the beat, and how likely the next drop is at each step."""
+        if self.set_right and sum(o > HEARD for _, o in self.log[-12:]) < 3:
+            self.due_was = self.due                         # nothing is heard here: the beat goes on as it was shown
+            self._expect(self.due + self.period)
+            return
         v = np.clip(np.array(self._heard_at), -8.0, 9.0)
         x = np.exp(v)
         likely = np.log(STRAY[0] * x + STRAY[1] * (np.append(x[1:], 1.0) + np.insert(x[:-1], 0, 1.0)))
@@ -331,12 +340,15 @@ class MicClock:
         for s in before:                                    # the beat through this one and an earlier one: how many lie on it?
             beats = round((step - s) / self.period)
             P = (step - s) / max(beats, 1)
-            if beats and abs(P / (self.known or self.period) - 1) < NEAR:
-                best = max(best, (sum(abs((step - q + P / 2) % P - P / 2) < 2.5 for q in before), beats, P))
+            agree = sum(abs((step - q + P / 2) % P - P / 2) < 2.5 for q in before)
+            # one other alone may be a coincidence: then the beat has to be nearly the one it was
+            if beats and abs(P / (self.known or self.period) - 1) < NEAR and (agree > 1 or abs(P / self.period - 1) < 0.03):
+                best = max(best, (agree, beats, P))
         agree, beats, P = best
         if not agree or 2 * agree < len(before):
             return
-        self.period += (P - self.period) * min(1.0, beats / 4)          # the further apart, the better they show the beat
+        self.period += (P - self.period) * beats ** 2 / (beats ** 2 + 9)    # the further apart, the better they show the beat
+        self.shown = self.shown + 1 if agree > 2 else self.shown
         off = (step - self.due + self.period / 2) % self.period - self.period / 2
         if abs(off) < 1.5:
             return

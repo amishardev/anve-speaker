@@ -27,6 +27,7 @@ from pathlib import Path
 
 import numpy as np
 
+from .first import first
 from .follow import EDGES, PRE, STEP, Follow, Front, bands
 from .micclock import MicClock
 from .micrepair import Beat, _end_with_me
@@ -159,6 +160,7 @@ class Listener:
     NEAR = 12.0                                 # dB: who is this much quieter than the person who asked is not talking to her
     GONE = 8.0                                  # dB of her voice taken away: enough to believe what is left...
     HUSH = 6.0                                  # ...and so is a leftover this close (dB) to the room without anybody
+    SEEN = 0.2                                  # this much of the last 3 s of her voice at least has to have been taken away
     LOST_FOR, AGAIN = 400, 1000                 # hardly ever enough in 8 s of her voice: learn anew, at most every 20 s
 
     def __init__(self, net: Net, beat: float | None = None, room: dict | None = None, clock: bool = True):
@@ -188,8 +190,13 @@ class Listener:
     @property
     def able(self) -> bool:
         """Only while hardly anything of her is left may what is left be believed. (Not to be asked anew of every
-        answer: somebody who is already speaking when she begins leaves nothing to see it by, and is never heard.)"""
-        return len(self.fine) >= 50 and float(np.mean(self.fine)) >= 0.5
+        answer: somebody who is already speaking when she begins leaves nothing to see it by, and is never heard.)
+        And not while next to nothing has been taken away for seconds, whatever the reason: she is so loud that the
+        microphone is at its limit, or the speaker has been moved. What is left is she herself then, and she would be
+        turned down by her own voice (26 times in 11 answers on 23 Dec 2026: it sounds like a broken speaker).
+        A person speaking over her spoils it too, but only for the second it takes to stop her."""
+        return (len(self.fine) >= 50 and float(np.mean(self.fine)) >= 0.5
+                and float(np.mean(self.enough[-150:])) >= self.SEEN)
 
     @property
     def lost(self) -> bool:
@@ -228,7 +235,7 @@ class Listener:
         made = (np.lib.stride_tricks.sliding_window_view(flags, 157)[::6].any(1) if flags.any()
                 else np.zeros(STEP, bool))
         a, b = self.sent.feed(sent / 32768), self.mic.feed(x / 32768)
-        left, hers, expect = self.follow.step(a, b, made)
+        left, hers, expect = self.follow.step(a, b, made, float(np.mean(np.abs(x) > 30500)))
         self.k += 1
         self.clean = self.clean[1:] + [left]
         self.loud = self.loud[1:] + [10 * np.log10(np.mean(left * left) + 1e-12)]
@@ -360,14 +367,15 @@ class Memory:
 
 def run(mic: str, speaker: str, net: str, state: str | None, keep: str | None, clock: bool = False) -> int:
     record = subprocess.Popen(
-        ["pw-record", "--raw", "--rate", "48000", "--channels", "2", "--channel-map", "FL,FR",
+        [*first("pw-record"), "--raw", "--rate", "48000", "--channels", "2", "--channel-map", "FL,FR",
          "--format", "s16", "--latency", "20ms", "--target", "0", "-P",
          json.dumps({"node.name": NAME, "node.description": "ANVE, listening for an interruption",
                      "node.dont-reconnect": True}), "-"],
         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, preexec_fn=_end_with_me)
     folder = Path(state) if state else None
     memory = Memory(str(folder / "cutin-room.npz") if folder else None, mic, speaker)
-    beat = Beat(str(folder / "mic-beat.json") if folder else None).get(mic) if clock else None
+    beats = Beat(str(folder / "mic-beat.json") if folder else None)
+    beat = beats.get(mic) if clock else None
     ears = Listener(Net(net), beat, memory.get(), clock)
     tape: list[bytes] = []                      # the last 6 s, only with --keep
     kept_at, count = None, {"lower": 0, "stop": 0, "back": 0}
@@ -429,6 +437,9 @@ def run(mic: str, speaker: str, net: str, state: str | None, keep: str | None, c
                         memory.put(ears.follow.room())
                     if line := ears.told():
                         log.info(line)
+                    if clock and ears.clock.proven and (not beat or abs(ears.clock.period - beat) > 0.2):
+                        beat = ears.clock.period                # her own voice shows it best
+                        beats.put(mic, beat)
             for entry in ears.follow.log:
                 log.info("her voice at the microphone: %s, %.1f ms late (%.2f)", entry[1], entry[2], entry[3])
             ears.follow.log.clear()

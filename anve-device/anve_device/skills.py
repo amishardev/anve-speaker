@@ -32,6 +32,8 @@ from pathlib import Path
 
 import websockets
 
+from .first import first
+
 log = logging.getLogger("anve.skills")
 SINK = "anve_ec_sink"
 RADIO = {  # free streams that allow direct listening
@@ -562,7 +564,7 @@ class Radio:
         self.name, url = RADIO.get(station, RADIO["default"])
         self.proc = await asyncio.create_subprocess_shell(
             f"ffmpeg -nostdin -loglevel error -reconnect 1 -reconnect_streamed 1 -i {url!r} "
-            f"-vn -f s16le -ar 48000 -ac 2 - | pw-play --raw --target {SINK} --rate 48000 "
+            f"-vn -f s16le -ar 48000 -ac 2 - | {' '.join(first('pw-play'))} --raw --target {SINK} --rate 48000 "
             "--channels 2 --format s16 --volume 0.6 "
             "-P '{\"node.name\":\"anve-radio\",\"node.dont-reconnect\":true}' -",
             stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
@@ -612,7 +614,7 @@ class Episode:
         # instead of 0.45), and the episode is all but silent.
         self.proc = proc = await asyncio.create_subprocess_shell(
             f"ffmpeg -nostdin -loglevel error -reconnect 1 -ss {self.start_s:.1f} -i {shlex.quote(url)} "
-            f"-vn -f s16le -ar 48000 -ac 2 - | pw-play --raw --target {SINK} --rate 48000 "
+            f"-vn -f s16le -ar 48000 -ac 2 - | {' '.join(first('pw-play'))} --raw --target {SINK} --rate 48000 "
             f"--channels 2 --format s16 --volume {max(0.0, min(1.0, volume)):.2f} "
             "-P '{\"node.name\":\"anve-episode\",\"node.dont-reconnect\":true,\"state.restore-props\":false}' -",
             stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,

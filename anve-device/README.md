@@ -45,7 +45,7 @@ ANVE reply -> jitter buffer -> echo-cancel sink -> Bluetooth speaker
 **Speaking over ANVE** (`[wake] cut_in = true`; off by default). A small program of its own (`anve_device/cutin.py`)
 records the plain microphone and what goes to the speaker in one stream, takes ANVE's voice out (`follow.py`; it only
 subtracts, so the person stays whole) and listens to what is left with a very small network (`cutin.npz`). At the
-first suspicion her voice goes down by 16 dB; if it still sounds like a person a moment later she stops, the same talk
+first suspicion her voice goes down a little (5 dB); if it still sounds like a person a moment later she stops, the same talk
 goes on, and the person's words are sent from the first one. If it was only a noise she comes back, or takes up her
 answer where she stopped. Nothing is sent or kept to decide this; `cut_in_keep = "<folder>"` keeps 6 s of sound around
 each decision, for tests only. About a third of one core of the Pi 5. Test: `python tools/cutin_test.py`.
@@ -60,9 +60,17 @@ on a real box on 22 Dec 2026):
   folder. The log says "her voice goes down by N dB": 15 or more is good, 5 is hopeless. When hardly anything of her can
   be taken away any more, the listener says "lost, learning the room anew" and starts again by itself.
 - **The microphone's clock.** It is corrected only with `[audio] mic_clock_repair = true`. The cheap microphone on our box
-  needs that; a healthy one must do without, or nobody is heard over her.
+  needs that (it loses 5.3 ms of sound every 1.8 s, and they have to be put back at the right moment); a healthy one must
+  do without. Half the losses cannot be heard, so `micclock.py` lost the beat after some minutes and interrupting worked
+  only now and then. Now ANVE's own voice shows each loss (`follow.py`), and the beat is put right with it.
+- **The log line after each longer answer** says it all: how loud she arrived at the microphone, how much of it was at the
+  microphone's limit, how much was taken away. Good: about -17 dBFS, no limit, 15 dB or more.
 - **She speaks on for 8 s** after two mistakes in one answer (she stopped, and nobody had spoken). That is on purpose.
 - **The request was taken by a local skill.** "Sunao" is music only when it sounds like music (`nlu.py`).
+
+**Crackles in her voice.** `pw-play` and `pw-record` do not ask for real-time priority, and with the processor busy (the
+wake word) they came too late 8 to 15 times a minute: 5 ms of silence each time. They are started through `first.py` now
+(`chrt -f 40`, allowed by `LimitRTPRIO` in the service): none left. Start any new sound program that way.
 
 **A network that loses calls.** `anvebox_agent/cloud/dial.py` opens a second line after 0.7 s and uses the first that is
 answered. On a campus network 28 of 40 lines opened before, 40 of 40 with it. A wake is given up after 8 s, not 3.

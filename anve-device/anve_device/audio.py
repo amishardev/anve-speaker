@@ -12,6 +12,8 @@ import json
 import logging
 import subprocess
 
+from .first import first
+
 log = logging.getLogger("anve.audio")
 
 
@@ -68,7 +70,7 @@ class Capture:
                 await asyncio.sleep(2)
                 continue
             self._proc = await asyncio.create_subprocess_exec(
-                "pw-record", "--raw", "--target", self.node, "--rate", str(self.rate),
+                *first("pw-record"), "--raw", "--target", self.node, "--rate", str(self.rate),
                 "--channels", "1", "--format", "s16", "--latency", f"{self.latency_ms}ms",
                 # node.dont-reconnect: if the source goes away, this stream must END, not be
                 # moved to whatever else can record. Found live on 16 Nov 2026: after the

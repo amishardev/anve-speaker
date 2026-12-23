@@ -168,6 +168,7 @@ class Follow:
     FREE = 100             # steps of doubt after which the room may be learnt anew (2 s)
     DRIFT = 2e-5           # how quickly the room itself is allowed to change
     BEST = 0.01            # never expect to remove more than 20 dB: a hair's slip of the timing must not look like a person
+    WILD, CUT = 0.3, 0.3   # what both add to the leftover to expect
     CLEAR, MOST, TURN = 10.0, 6.0, 8.0     # what one step can say about the side, at most, and what a change of side costs
 
     def __init__(self, room: dict | None = None):
@@ -181,9 +182,13 @@ class Follow:
         self.pieces = np.zeros((3, self.blocks, BINS), complex)       # what was sent, at the timing it arrived with, for each side
         self.was = np.zeros((3, STEP))
         self.side, self.belief = 0, np.array([0.0, -8.0, -8.0])       # which of the three it is, and what speaks for each
+        self.gain, self.agree = 1.0, np.zeros(2)                      # how loud she is just now against what the room says
+        self.wild = self.cut = 0.0                                    # how much that changes; how much was over the limit
         self.stays = 0                                                # steps of her voice since that changed
         self.fits = 0.0                                               # how much of the last second was explained well (0 to 1)
         self.sure, self.strange = False, 0                            # the room is well known; searches that found nothing
+        self.rough, self.inplace = 1.0, 0                             # how much more than usual is left of her just now though
+                                                                      # she is in place; how often that was found in a row
         self.turns: list[tuple[int, int, int]] = []                   # (sample, side before, side after), the last ones
         self.when = np.zeros(self.blocks + 2) + 6 * LEAD              # the delay at the end of each step, newest last
         self.timing = Timing(self.when[-1])
@@ -340,10 +345,10 @@ class Follow:
 
     # ------------------------------------------------------------------ one step
 
-    def step(self, sent: np.ndarray, heard: np.ndarray, made: np.ndarray):
+    def step(self, sent: np.ndarray, heard: np.ndarray, made: np.ndarray, top: float = 0.0):
         """20 ms: what is left of `heard`, her part in it, and the leftover to expect per pitch
-        band. `made`: which samples the clock repair made up. While she is not found yet, all
-        that was heard is left."""
+        band. `made`: which samples the clock repair made up; `top`: how much of it was at the
+        microphone's limit. While she is not found yet, all that was heard is left."""
         self.ring = np.concatenate([self.ring[STEP:], sent])
         self.n += STEP
         ok = ~made
@@ -364,7 +369,7 @@ class Follow:
         base = c + round((self.timing.best() - c) * FINE) / FINE
         if self.heard_for > 10:                                       # how well would each timing explain this step?
             _, _, y = self._predict(base)
-            Y = rfft(y * ok, FFT)
+            Y = rfft(y * self.gain * ok, FFT)
             Yp = np.abs(Y) ** 2
             i = self.side
             w = (1 / (_smooth(self.usual * Yp[i]) + self.noise + TINY))[USED]
@@ -384,6 +389,7 @@ class Follow:
         if abs(delay - base) > 0.25:                                  # not where it was believed to be
             self._again(int(np.clip(step - self.fitted - 1, 1, self.blocks)), delay)
         new, x, y = self._predict(delay)
+        y = y * self.gain
         self.when = np.append(self.when[1:], delay)
         e = (heard - y) * ok
         Yp = np.abs(rfft(y * ok, FFT)) ** 2
@@ -397,6 +403,23 @@ class Follow:
             s = int(np.argmin(left))                                  # for this step the one that leaves least, whatever is believed
         same = s == self.side
         y, e, Yp, Ep, expect = y[s], e[s], Yp[s], Ep[s], expect[s]
+        if self.her and not young:
+            # Too loud for the microphone, its own limiter turns it to and fro, up to seven times within a tenth of a
+            # second (the owner's box at 55 %, 23 Dec 2026). Her loudness is taken from the sound itself, from this step and
+            # the last ones: a person's voice has nothing to do with hers and hardly changes it.
+            y = y / self.gain
+            self.agree = 0.5 * self.agree + np.array([(heard * ok) @ y, (y * ok) @ y])
+            was, self.gain = self.gain, float(np.clip(self.agree[0] / (self.agree[1] + 1e-12), 0.1, 4.0))
+            self.wild = max(0.7 * self.wild, min(1.0, abs(np.log(self.gain / was))))
+            self.cut = max(0.7 * self.cut, float(top > 0) * 0.1 + min(top, 0.4))
+            y = y * self.gain
+            e = (heard - y) * ok
+            Yp = np.abs(rfft(y * ok, FFT)) ** 2
+            Ep = np.abs(rfft(e, FFT)) ** 2
+            # Her loudness jumps within the step, or her peaks are cut off: more than usual is left of her, for this moment.
+            expect = _smooth((self.usual + self.WILD * self.wild ** 2 + self.CUT * self.cut) * Yp) + self.noise + TINY
+        else:
+            self.gain += 0.1 * (1.0 - self.gain)
         J = float(np.mean(np.minimum(Ep[USED] / expect[USED], 60)))
         self.odd = J > self.HOLD and not young
         if self.her:
@@ -411,17 +434,19 @@ class Follow:
             if not self.odd:
                 self.fitted = step
             if self.good >= 20 and not young:
-                self.good = 0
+                self.good = self.inplace = 0
+                self.rough = max(1.0, 0.8 * self.rough)
                 if self.fits > 0.7 or not self.sure and self.kept is None:
                     self.kept, self.kept_usual, self.sure = self.W.copy(), self.usual.copy(), self.fits > 0.7
             if self.doubt >= 8 and self.stays > 14 and self.since >= (4 if self.guess is not None else 10):
                 skipped = self._doubt(delay)
         if skipped:
             new, x, y = self._predict(self.when[-1])
-            y = y[0]
+            y = y[0] * self.gain
             e = (heard - y) * ok
-        elif same:
-            self._learn(x[s], new[s], e, Ep, Yp, expect, young)
+        elif same and self.gain > 0.2:                                # the room itself, as if she were always equally loud
+            g = self.gain
+            self._learn(x[s], new[s], e / g, Ep / g ** 2, Yp / g ** 2, expect / g ** 2, young)
         self.pieces = np.concatenate([x[:, None], self.pieces[:, :-1]], 1)
         self.was = new
         return e, y, expect @ _BANDS
@@ -456,6 +481,10 @@ class Follow:
         if abs(later) <= 10 or fit * fit - now * now <= 0.15 or fit <= 0.45:
             if now > 0.5:                                             # she is where she was believed to be
                 self.strange = 0
+                self.inplace += 1
+                if self.inplace > 5:                                  # for over a second, longer than anybody has to speak to
+                    self.rough = min(2 * self.rough, 64.0)            # stop her: more is left of her than in the best of times
+                    self.inplace = 3                                  # (the microphone is at its limit, she is that loud)
                 if fit > 0.85 and abs(np.log(self.louder)) > 0.35:    # only 3 dB louder or softer, twice the same:
                     before, self.knob = self.knob, (self.louder, self.n)
                     if before and abs(np.log(self.louder / before[0])) < 0.12 and self.n - before[1] < 3 * RATE:
@@ -503,7 +532,8 @@ class Follow:
         self.recent = 0.6 * self.recent + 0.4 * (np.minimum(s, 4 * expect) if self.odd else s)
         if self.her and may:                                          # the usual leftover: a few bad moments must not raise it
             change = np.exp((0.12 if young else 0.04) * np.tanh(np.log((s + TINY) / expect)))
-            most = np.minimum(1.0, 4 * self.kept_usual + 0.02) if self.sure else 1.0   # a bad fit must not become the usual one
+            # A bad fit must not become the usual one: something is out of place, or a person speaks. Unless she is in place.
+            most = np.minimum(1.0, (4 * self.kept_usual + 0.02) * self.rough) if self.sure else 1.0
             self.usual = np.where(self.usual * Yp > self.noise,
                                   np.clip(self.usual * change, self.BEST, most), self.usual)
         if not self.her:

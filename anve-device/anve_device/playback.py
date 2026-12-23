@@ -9,6 +9,7 @@ import numpy as np
 
 from . import micrepair
 from .audio import find_node
+from .first import first
 from .ident import state_dir
 
 log = logging.getLogger("anve.audio")
@@ -158,7 +159,8 @@ class Playback:
     RATE = 24000
     BPS = RATE * 2
     NODE = "anve-playback"
-    LOW = 0.16                                # her voice while somebody may be speaking: -16 dB
+    LOW = 0.56                                # her voice while somebody may be speaking: 5 dB softer. It was 16 dB until
+                                              # 23 Dec 2026: heard as a hole in her voice, and no better at telling them apart
 
     def __init__(self, sink: str, *, jitter_ms: int = 80, tail_ms: int = 300):
         self.sink = sink
@@ -253,7 +255,7 @@ class Playback:
 
     async def _spawn(self):
         self._proc = await asyncio.create_subprocess_exec(
-            "pw-play", "--raw", "--target", self.sink, "--rate", str(self.RATE),
+            *first("pw-play"), "--raw", "--target", self.sink, "--rate", str(self.RATE),
             "--channels", "1", "--format", "s16", "--latency", "40ms",
             # dont-reconnect: never let PipeWire move this stream straight onto the real
             # speaker, where the echo canceller would not see it as its reference

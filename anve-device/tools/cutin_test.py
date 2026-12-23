@@ -115,6 +115,26 @@ def test_follow(x, h):
     check("a speaker that is off changes nothing", abs(gone(before, after, 5, 20)) < 1.0)
 
 
+def test_first():
+    print("the sound programs go first")
+    from anve_device import first as F
+    had, which = sys.modules.get("resource"), F.shutil.which
+    fake = types.ModuleType("resource")
+    fake.RLIMIT_RTPRIO, fake.RLIM_INFINITY = 14, -1
+    try:
+        sys.modules["resource"] = fake
+        for what, limit, tool, wanted in (("the service allows it: with priority", (95, 95), "/usr/bin/chrt", ["chrt", "-f", "40", "pw-play", "-"]),
+                                          ("it is not allowed: as any other program", (0, 0), "/usr/bin/chrt", ["pw-play", "-"]),
+                                          ("the tool for it is missing: as any other program", (95, 95), None, ["pw-play", "-"])):
+            fake.getrlimit, F.shutil.which = (lambda _n, got=limit: got), (lambda _n, got=tool: got)
+            check(what, F.first("pw-play", "-") == wanted, str(F.first("pw-play", "-")))
+    finally:
+        F.shutil.which = which
+        sys.modules.pop("resource", None)
+        if had:
+            sys.modules["resource"] = had
+
+
 def test_judge():
     print("from a suspicion to certainty")
 
@@ -195,6 +215,33 @@ def test_listener(x, h, other):
               e.clock.set_right > 0 and any(there < t < there + 1.2 for t in got) and not [t for t in got if t < there]
               and np.median(e.took[-400:]) > 10 and not e.clock.late,
               f"{np.median(e.took[-400:]):.0f} dB, put right {e.clock.set_right} times, off by {np.round(np.minimum(put, e.clock.period - np.array(put)), 1)} steps, {got[:4]}")
+    # nothing of her can be taken away, whatever the reason: then her voice is left alone. On 23 Dec 2026, at 55 % volume,
+    # she turned herself down 26 times in 11 answers: it sounded like a broken speaker.
+    g = np.random.default_rng(11)
+    knots = np.arange(0, len(x) + 2400, 2400)
+    sway = np.interp(np.arange(len(x)), knots, g.uniform(-240, 240, len(knots)))          # her sound comes and goes by 5 ms
+    lost_cause = np.interp(np.arange(len(x)) + sway, np.arange(len(x)), y)
+    e, got = C.Listener(C.Net(net), clock=False), []
+    for i in range(0, len(x) - 959, 960):
+        w = e.feed(lost_cause[i:i + 960] * 32767, x[i:i + 960] * 32767)
+        if w in ("lower", "stop"):
+            got.append((w, round(i / 48000, 2)))
+    check("nothing of her can be taken away: her voice is left alone", np.median(e.took) < 4 and not got,
+          f"{np.median(e.took):.0f} dB, {got[:5]}")
+    # she is too loud for the microphone, and its own limiter turns her down and up again all the time
+    m = z * 10 ** (10 / 20)
+    much = np.sqrt(np.convolve(m * m, np.ones(240) / 240, "same") + 1e-12)
+    turned = np.minimum(1, 0.25 / much)[::240]
+    for i in range(1, len(turned)):
+        turned[i] = min(turned[i], turned[i - 1] + 0.004)
+    m = np.clip(m * np.interp(np.arange(len(m)), np.arange(len(turned)) * 240, turned) * 2.5, -1, 1)
+    e, got = C.Listener(C.Net(net), clock=False), []
+    for i in range(0, len(x) - 959, 960):
+        w = e.feed(m[i:i + 960] * 32767, x[i:i + 960] * 32767)
+        if w == "stop":
+            got.append(round(i / 48000, 2))
+    check("she is too loud for the microphone: she isn't stopped by herself, and a person is heard", np.median(e.took) > 9
+          and any(at < t < at + 1.2 for t in got) and not [t for t in got if t < at], f"{np.median(e.took):.0f} dB, {got[:4]}")
     # the box is moved while she speaks: another room, and 8 dB louder at the microphone
     moved, there = y.copy(), 21.0
     moved[5 * 48000:] = (played(x, room(9)) * 2.5 + np.random.default_rng(4).standard_normal(len(x)) * 10 ** (-62 / 20))[5 * 48000:]
@@ -385,6 +432,7 @@ def main():
     voice = voice / np.std(voice[np.abs(voice) > 0.01]) * 0.12
     other = all_lines[0]
     h = room()
+    test_first()
     test_judge()
     test_follow(voice, h)
     test_listener(voice, h, np.interp(np.arange(0, len(other), 0.82), np.arange(len(other)), other))

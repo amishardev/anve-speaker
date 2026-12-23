@@ -21,6 +21,7 @@ import subprocess
 import sys
 import time
 
+from .first import first
 from .micclock import RATE, MicClock
 
 NODE = "anve_mic_true"
@@ -103,11 +104,11 @@ def run(mic: str, name: str, state: str | None) -> int:
     import numpy as np
     raw = ["--raw", "--rate", str(RATE), "--channels", "1", "--format", "s16", "--latency", "10ms"]
     record = subprocess.Popen(
-        ["pw-record", *raw, "--target", mic, "-P",
+        [*first("pw-record"), *raw, "--target", mic, "-P",
          json.dumps({"node.name": "anve_mic_raw", "node.dont-reconnect": True}), "-"],
         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, preexec_fn=_end_with_me)
     offer = subprocess.Popen(
-        ["pw-play", *raw, "--target", "0", "-P",
+        [*first("pw-play"), *raw, "--target", "0", "-P",
          json.dumps({"node.name": name, "media.class": "Audio/Source",
                      "node.description": "ANVE mic, on true time"}), "-"],
         stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, preexec_fn=_end_with_me)
@@ -138,7 +139,7 @@ def run(mic: str, name: str, state: str | None) -> int:
                 was = clock.locked
                 log.info("its clock runs %.0f ppm fast: a drop every %.3f s is being put back" % (
                     clock.ppm, clock.period * 0.016) if was else "no clock fault known: passing it on as it is")
-            if was and clock.heard >= 10 and (not kept or abs(clock.period - kept) > 0.2):
+            if was and clock.proven and (not kept or abs(clock.period - kept) > 0.2):
                 kept = clock.period
                 beats.put(mic, kept)
             if now - told > 600:
