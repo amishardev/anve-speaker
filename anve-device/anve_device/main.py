@@ -95,7 +95,7 @@ class Device:
                            clock=bool(a["mic_clock_repair"]), clips=spool) if w["cut_in"] else None
         # The talk log (ANVE Box D282): does nothing unless the cloud logs this box's talks.
         self.trail = Trail(Path(spool), clip=self.cutin.ask if self.cutin else None)
-        if backend == "anve-box":
+        if v.get("backend") == "anve-box":
             from anvebox_agent.cloud import netlog
             netlog.listen(self.trail.net)             # what becomes of its lines to the cloud (D283)
         self.her_text = ""                            # what she has said in this answer, for the log
