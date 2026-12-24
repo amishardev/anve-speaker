@@ -2,6 +2,7 @@
 playback path with its jitter buffer and instant flush, and the device's earcons."""
 import asyncio
 import logging
+import subprocess
 import sys
 import time
 
@@ -13,6 +14,28 @@ from .first import first
 from .ident import state_dir
 
 log = logging.getLogger("anve.audio")
+
+
+def miswired(links: str, inputs: list[str], wanted: list[str]) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+    """Is the echo canceller listening to the microphone it was given? `links` is what `pw-link -l` prints,
+    `inputs` the canceller's input ports and `wanted` the microphone's output ports. Returns the links to make
+    and the links to take away, each as (from, to); both empty when all is as it should be."""
+    feeds, port = {}, None
+    for line in links.splitlines():
+        if line and not line[0].isspace():
+            port = line.strip()
+        elif port and "|<-" in line:
+            feeds.setdefault(port, []).append(line.split("|<-", 1)[1].strip())
+    make, take = [], []
+    for k, to in enumerate(inputs):
+        if not wanted:
+            break
+        want = wanted[min(k, len(wanted) - 1)]
+        have = feeds.get(to, [])
+        if want not in have:
+            make.append((want, to))
+        take += [(other, to) for other in have if other != want]
+    return make, take
 
 
 class EchoCancel:
@@ -31,9 +54,17 @@ class EchoCancel:
 
     `clock_repair`: the microphone's own clock is wrong (the iBall 360Meet X drops 5.3 ms of
     sound every 1.76 s), so the canceller listens to a corrected copy of it, made by
-    micrepair.py. If that cannot start, it listens to the microphone as it is."""
+    micrepair.py. If that cannot start, it listens to the microphone as it is.
 
-    SINK, SOURCE = "anve_ec_sink", "anve_ec_source"
+    The canceller must listen to THAT microphone and no other. After a power-on the corrected copy is a
+    moment old when the module asks for it; the session manager did not know it yet and quietly gave the
+    module the default microphone instead: the empty socket of the USB sound adapter. The light said ready
+    and she heard nothing (the owner's box, 23 and 24 Dec 2026). So the link itself is looked at, right
+    after loading and every few seconds from then on, and put right (`_wire`). (PipeWire can be told never
+    to take another microphone, `node.dont-fallback`; but then it ends the module's stream when the
+    microphone is not there yet, unless the stream is also left behind for good, `node.linger`.)"""
+
+    SINK, SOURCE, CAPTURE = "anve_ec_sink", "anve_ec_source", "anve_ec_capture"
 
     def __init__(self, mic_match: str, speaker_match: str, *, noise_suppression: bool = True,
                  on_state=None, on_loaded=None, clock_repair: bool = False):
@@ -44,6 +75,8 @@ class EchoCancel:
         self.clock_repair = clock_repair
         self._proc = self._repair = None
         self._closed = False
+        self.rewired = 0                                     # how often the canceller had the wrong microphone
+        self._unwired = 0                                    # ...and how often running it could not be put right
 
     def _args(self) -> str:
         ns = "true" if self.ns else "false"
@@ -52,7 +85,7 @@ class EchoCancel:
                 f"webrtc.noise_suppression = {ns} webrtc.voice_detection = false "
                 "webrtc.transient_suppression = false } "
                 "audio.rate = 48000 audio.channels = 1 audio.position = [ MONO ] "
-                f'capture.props = {{ node.name = "anve_ec_capture" target.object = "{self.mic}" }} '
+                f'capture.props = {{ node.name = "{self.CAPTURE}" target.object = "{self.mic}" }} '
                 f'source.props = {{ node.name = "{self.SOURCE}" '
                 'node.description = "ANVE mic, echo-cancelled" } '
                 f'sink.props = {{ node.name = "{self.SINK}" '
@@ -84,6 +117,7 @@ class EchoCancel:
                         start_new_session=True)
                     await asyncio.sleep(1.5)
                     if self._proc.returncode is None:
+                        await asyncio.to_thread(self._wire)  # before anything listens to it
                         log.info("echo canceller loaded: mic %s -> speaker %s (noise "
                                  "suppression %s)", self.mic, spk, "on" if self.ns else "off")
                         self.ready.set()
@@ -96,7 +130,42 @@ class EchoCancel:
                     log.warning("audio devices missing: microphone %s, speaker %s",
                                 "ok" if mic else f"matching '{self.mic_match}' not found",
                                 "ok" if spk else f"matching '{self.speaker_match}' not found")
+            elif self.ready.is_set() and not await asyncio.to_thread(self._wire):
+                self._unwired += 1
+                if self._unwired >= 3:                       # it cannot be put right as it runs: load it anew
+                    log.warning("the echo canceller could not be given its microphone: loading it again")
+                    self._unwired, last = 0, None
+            else:
+                self._unwired = 0
             await asyncio.sleep(3)
+
+    @staticmethod
+    def _ports(which: str, node: str) -> list[str]:
+        out = subprocess.run(["pw-link", which], capture_output=True, text=True, timeout=5).stdout
+        return [p.strip() for p in out.splitlines() if p.strip().startswith(node + ":")]
+
+    def _wire(self) -> bool:
+        """Looks at what the canceller really listens to, and puts it right. False if it is still wrong."""
+        try:
+            inputs = [p for p in self._ports("-i", self.CAPTURE) if ":input" in p]
+            wanted = [p for p in self._ports("-o", self.mic) if ":capture" in p or ":output" in p]
+            if not inputs or not wanted:
+                return bool(inputs) or not wanted            # the microphone is away: `run` sees that itself
+            links = subprocess.run(["pw-link", "-l"], capture_output=True, text=True, timeout=5).stdout
+            make, take = miswired(links, inputs, wanted)
+            if not make and not take:
+                return True
+            self.rewired += 1
+            log.warning("the echo canceller was listening to %s, not to the microphone (%s): putting it right",
+                        ", ".join(sorted({a.rsplit(":", 1)[0] for a, _ in take})) or "nothing", self.mic)
+            for a, b in make:
+                subprocess.run(["pw-link", a, b], capture_output=True, timeout=5)
+            for a, b in take:
+                subprocess.run(["pw-link", "-d", a, b], capture_output=True, timeout=5)
+            links = subprocess.run(["pw-link", "-l"], capture_output=True, text=True, timeout=5).stdout
+            return miswired(links, inputs, wanted) == ([], [])
+        except (OSError, subprocess.SubprocessError):
+            return True                                      # nothing could be looked at: not a reason to reload
 
     async def _corrected(self, mic: str) -> str:
         """Starts the clock repair for `mic`; the name of the corrected microphone, or `mic`
