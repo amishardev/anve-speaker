@@ -25,6 +25,7 @@ SPOOL_MAX = 400 << 20              # bytes waiting on the card at most: the olde
 CLIP_GAP_S = 8.0                   # not more than one clip of a kind in this time
 WAITED_S = 2.5                     # she hasn't answered for so long: that silence is worth a clip
 NET_S = 300.0                      # what the network did goes to the cloud this often at least
+SAVE_S = 60.0                      # a talk's notes are put on the card this often
 LOGGED = "logged"                  # the file that says: the cloud logs this box
 SPEECH_ON, SPEECH_OFF = 3, 10      # frames (40 ms) that begin and end somebody's speech
 
@@ -276,6 +277,8 @@ class Trail:
         quiet = 0
         while True:
             await asyncio.sleep(5)
+            if self.events and self.clock() - self.events[0]["at"] > SAVE_S:
+                self._write()                                # a restart in a long talk then costs a minute of it at most
             quiet = 0 if busy() or self.talk else quiet + 1
             if quiet < 2:
                 continue

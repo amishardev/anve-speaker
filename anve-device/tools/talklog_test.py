@@ -160,6 +160,24 @@ async def test_trail(folder):
     check("something that can't be written never disturbs the talk", not trail.on)
 
 
+async def test_long_talk(folder):
+    print("a long talk")
+    from anve_device import talklog
+    trail, asleep = Trail(folder), asyncio.sleep
+    talklog.SAVE_S, was = 0.0, talklog.SAVE_S
+    trail.begin("t")
+    trail.note("wake")
+    talklog.asyncio.sleep = lambda s: asleep(0.02)           # its rounds, quicker
+    try:
+        task = asyncio.create_task(trail.run("http://127.0.0.1:9", None, lambda: True))
+        await asleep(0.4)
+        task.cancel()
+    finally:
+        talklog.asyncio.sleep, talklog.SAVE_S = asleep, was
+    kept = list(folder.glob("*.events.json"))
+    check("its notes are on the card before it is over", len(kept) == 1 and trail.on and not trail.events, str(kept))
+
+
 async def test_net(folder):
     print("the network")
     from anve_device import netwatch as N
@@ -223,6 +241,8 @@ def main():
         asyncio.run(test_trail(Path(b)))
     with tempfile.TemporaryDirectory() as c:
         asyncio.run(test_net(Path(c)))
+    with tempfile.TemporaryDirectory() as d:
+        asyncio.run(test_long_talk(Path(d)))
     print(f"{ok} of {total} passed")
     return 0 if ok == total else 1
 
