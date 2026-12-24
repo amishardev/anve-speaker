@@ -26,12 +26,14 @@ import asyncio
 import inspect
 import json
 import logging
+import time
 from typing import Any, Callable
 
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed, InvalidHandshake, InvalidURI
 
 from ..identity import Identity
+from . import netlog
 from .dial import dial
 
 log = logging.getLogger("anvebox.voice")
@@ -44,6 +46,7 @@ REFUSED = (4400, 4401)  # the cloud turned the box away (the reason says why)
 PING_S = 5.0  # how often the box asks whether the line is still there...
 PONG_S = 8.0  # ...and how long it waits for the answer
 DEAD_S = 4.0  # the system gives the line up sooner, when nothing the box sent is acknowledged for so long (D266)
+LOOK_S = 5.0  # how often an open line is measured, when somebody listens (netlog.py)
 DROPPED = "The internet connection dropped. Please say Hey ANVE again."  # the box says this out loud
 
 
@@ -113,19 +116,60 @@ class VoiceTalk:
         self.ready = asyncio.Event()  # set once the cloud says ANVE is listening
         self.ended: dict | None = None
         self._ws = None
+        self._line = None
+        self._sound_at = 0.0  # when the last piece of ANVE's voice came
+        self._gap = 0.0  # the longest wait between two pieces of one answer since the last look
+        self._looker: asyncio.Task | None = None
+        self._why: dict = {}  # how the line ended, for netlog
+        self._sent = self._got = 0  # bytes of sound since the last look
 
     async def run(self) -> dict:
         """The whole talk. Returns the cloud's "ended" message, or one made here
         when the talk couldn't start ("refused", "unreachable", "failed") or
         the connection dropped ("dropped")."""
+        steps: dict[str, float] = {"began": time.monotonic()}
+        try:
+            return await self._run(steps)
+        finally:
+            now, up = time.monotonic(), steps.get("ready")
+            netlog.tell("line_closed", line="voice", was_open=up is not None, up_s=round(now - up, 1) if up else 0.0,
+                        took_ms=netlog.ms(now - steps["began"]), why=(self.ended or {}).get("reason") or "cancelled",
+                        step=None if up else (list(steps)[-1] if len(steps) > 1 else "dial"), **self._why)
+
+    def _opened(self, steps: dict[str, float]) -> None:
+        """The line is open and ANVE is listening: how long each step took, and from now on how the line is doing."""
+        steps["ready"] = time.monotonic()
+        order = list(steps)
+        netlog.tell("line_open", line="voice", took_ms=netlog.ms(steps["ready"] - steps["began"]), again=self.again or "",
+                    **{f"{step}_ms": netlog.ms(steps[step] - steps[before]) for before, step in zip(order, order[1:])},
+                    **netlog.tcp(self._line))
+        if netlog.heard():
+            self._looker = asyncio.create_task(self._look())
+
+    async def _look(self) -> None:
+        """Every few seconds of an open line: the delay, what was sent again, and the waits in her voice."""
+        before = netlog.tcp(self._line).get("resent", 0)
+        while self.ended is None and (ws := self._ws) is not None:
+            await asyncio.sleep(LOOK_S)
+            found = netlog.tcp(self._line)
+            resent, before = found.get("resent", before) - before, found.get("resent", before)
+            waiting = getattr(getattr(ws, "transport", None), "get_write_buffer_size", lambda: 0)()
+            netlog.tell("line_quality", line="voice", **{**found, "resent": resent}, ping_ms=netlog.ms(ws.latency or 0.0),
+                        gap_ms=netlog.ms(self._gap), sent_kb=round(self._sent / 1024), got_kb=round(self._got / 1024),
+                        waiting_kb=round(waiting / 1024, 1))
+            self._gap, self._sent, self._got = 0.0, 0, 0
+
+    async def _run(self, steps: dict[str, float]) -> dict:
         try:
             # The box asks "are you still there?" itself. A Wi-Fi that drops the line without a word (a phone
             # hotspot, a campus sign-in) left a speaker deaf for 2 min 44 s on 22 Dec 2026: it still thought
             # ANVE was speaking, so not even its wake word was heard, until the system gave the line up.
-            line = await dial(self.url, self.open_timeout, DEAD_S)
+            line = self._line = await dial(self.url, self.open_timeout, DEAD_S)
+            steps["dial"] = time.monotonic()
             async with connect(self.url, sock=line, open_timeout=self.open_timeout, ping_interval=PING_S,
                                ping_timeout=PONG_S, close_timeout=1.0, max_size=2**20) as ws:
                 self._ws = ws
+                steps["secure"] = time.monotonic()  # the locks (TLS) and the cloud's yes to a WebSocket
                 first = json.loads(await asyncio.wait_for(ws.recv(), self.open_timeout))
                 if not isinstance(first, dict):
                     return self._finish(_ended("failed", "the cloud didn't start with a challenge"))
@@ -149,8 +193,13 @@ class VoiceTalk:
                 if self.cut:
                     hello["cut"] = 1
                 await ws.send(json.dumps(hello))
+                steps["hello"] = time.monotonic()
                 async for message in ws:
                     if isinstance(message, bytes):
+                        now = time.monotonic()
+                        if self._sound_at and now - self._sound_at > self._gap:
+                            self._gap = now - self._sound_at
+                        self._sound_at, self._got = now, self._got + len(message)
                         await _call(self.on_sound, message)
                         continue
                     try:
@@ -162,12 +211,17 @@ class VoiceTalk:
                     if event.get("type") == "ready":
                         log.info("talking to ANVE")
                         self.ready.set()
+                        self._opened(steps)
+                    elif event.get("type") in ("turn", "interrupted"):
+                        self._sound_at = 0.0  # between two answers there is nothing to wait for
                     await _call(self.on_event, event)
                     if event.get("type") == "ended":
                         return self._finish(event)
         except ConnectionClosed as closed:
             code = closed.rcvd.code if closed.rcvd is not None else None
             reason = closed.rcvd.reason if closed.rcvd is not None else ""
+            self._why = {"code": code, "said": reason[:120], "error": netlog.how(closed.__cause__) if closed.__cause__ else "",
+                         **netlog.tcp(self._line)}
             if code in REFUSED:
                 # The cloud says why in plain words (as on the box link): log it, act on the code.
                 log.warning("the cloud refused the voice talk (%s: %s)", code, reason)
@@ -175,9 +229,12 @@ class VoiceTalk:
             log.warning("the connection of the voice talk was lost (%s)", code)
             return self._finish(_ended("dropped", DROPPED))
         except (OSError, asyncio.TimeoutError, InvalidHandshake, InvalidURI, ValueError) as error:
+            self._why = {"error": netlog.how(error)}
             return self._finish(_ended("unreachable", f"can't reach the cloud ({type(error).__name__})"))
         finally:
-            self._ws = None
+            self._ws = self._line = None
+            if self._looker is not None:
+                self._looker.cancel()
         return self._finish(_ended("dropped", DROPPED))
 
     async def send_sound(self, piece: bytes) -> bool:
@@ -191,6 +248,7 @@ class VoiceTalk:
             return False
         try:
             await ws.send(piece)
+            self._sent += len(piece)
         except ConnectionClosed:
             return False
         return True

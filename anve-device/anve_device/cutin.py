@@ -17,12 +17,15 @@ import base64
 import json
 import logging
 import os
+import pickle
 import select
 import signal
 import subprocess
 import sys
+import threading
 import time
 import wave
+from collections import deque
 from pathlib import Path
 
 import numpy as np
@@ -31,6 +34,7 @@ from .first import first
 from .follow import EDGES, PRE, STEP, Follow, Front, bands
 from .micclock import MicClock
 from .micrepair import Beat, _end_with_me
+from .statepack import copied, pack
 
 BANDS = EDGES.size - 1
 SPAN = 256                                      # samples per look (32 ms), one look every 20 ms
@@ -67,6 +71,9 @@ def _sigmoid(x):
 
 class Net:
     """A few very small recurrent networks (75 -> 48 -> 48 -> 1); their mean counts."""
+
+    def __getstate__(self):                     # a kept state (statepack.py) goes without the weights
+        return {k: v for k, v in vars(self).items() if k != "parts"}
 
     def __init__(self, path: str):
         z = np.load(path)
@@ -297,6 +304,16 @@ class Listener:
                 f"microphone's limit), {np.median(a[:, 2]):.0f} dB taken away, nearly nothing for {100 * np.mean(a[:, 2] < 5):.0f} % "
                 f"of the time; the beat was put right {getattr(self.clock, 'set_right', 0)} times so far")
 
+    def numbers(self) -> dict:
+        """What the judge goes by just now, in plain numbers (the talk log)."""
+        l3 = np.convolve(10 ** (np.array(self.loud) / 10), np.ones(3) / 3, "valid").max()
+        lately = np.array(self.answer[-50:], float).reshape(-1, 3)
+        return {"p": round(float(self.p), 2), "left_db": round(float(10 * np.log10(l3 + 1e-12)), 1),
+                "asked_db": None if self.asked is None else round(float(self.asked), 1), "hush_db": round(float(self.hush), 1),
+                "gone_db": round(float(np.median(lately[:, 2])), 1) if len(lately) else None,
+                "mic_db": round(float(10 * np.log10(np.mean(lately[:, 0]) + 1e-12)), 1) if len(lately) else None,
+                "top": round(float(np.mean(lately[:, 1])), 3) if len(lately) else 0.0, "near": bool(self.near), "able": bool(self.able)}
+
     def words(self) -> bytes:
         """What the person has said so far over her voice, from a moment before it began: 16 kHz PCM16, at a
         speaking level. The echo canceller of the usual path would have cut holes in it."""
@@ -370,7 +387,74 @@ class Memory:
             log.warning("the room could not be kept in %s", self.path)
 
 
-def run(mic: str, speaker: str, net: str, state: str | None, keep: str | None, clock: bool = False) -> int:
+class Recorder:
+    """The last seconds of both sounds, in memory, and clips of them for the talk log when one is asked for
+    ({"clip": name, "before": s, "after": s}). With each clip goes what the listener knew when it began."""
+
+    HELD = 45 * 50                              # steps kept in memory (45 s)
+    EVERY = 100                                 # ...and its knowledge, every 2 s
+
+    def __init__(self, folder: str | None):
+        self.folder = Path(folder) if folder else None
+        self.tape: deque = deque(maxlen=self.HELD)
+        self.knew: deque = deque(maxlen=self.HELD // self.EVERY + 1)
+        self.wanted: list[tuple[int, dict]] = []
+        self.k = 0
+        self.live = 0                           # steps left in which its knowledge is worth keeping: a talk is on
+
+    def order(self, order: dict):
+        self.wanted.append((self.k + int(float(order.get("after") or 0) * 50), order))
+
+    def feed(self, piece: bytes, ears) -> None:
+        if self.folder is None:
+            return
+        if self.live and self.k % self.EVERY == 0:
+            try:
+                self.knew.append((self.k, copied(ears)))        # before this step is heard
+            except (TypeError, pickle.PicklingError) as e:
+                log.warning("the listener's state can't be kept: %s", e)
+                self.live = 0
+        self.live = max(0, self.live - 1)
+        self.tape.append(piece)
+        self.k += 1
+        for end, order in [w for w in self.wanted if w[0] <= self.k]:
+            self.wanted.remove((end, order))
+            self._write(order)
+
+    def _write(self, order: dict):
+        n = min(len(self.tape), int((float(order.get("before") or 6) + float(order.get("after") or 0)) * 50))
+        first = self.k - n
+        # from a moment whose knowledge was kept, if there is one a little earlier
+        kept = [(k, c) for k, c in self.knew if first - self.EVERY <= k <= first + self.EVERY and self.k - k <= len(self.tape)]
+        state = None
+        if kept:
+            k, state = min(kept, key=lambda x: abs(x[0] - first))
+            n = self.k - k
+        pieces, now = list(self.tape)[-n:], time.time()
+        threading.Thread(target=self._save, args=(order, pieces, state, now - n * 0.02), daemon=True).start()
+
+    def _save(self, order: dict, pieces: list[bytes], state, at: float):
+        name = "".join(c for c in str(order["clip"]) if c.isalnum())[:32]
+        try:
+            self.folder.mkdir(parents=True, exist_ok=True)
+            with wave.open(str(self.folder / f"{name}.wav"), "wb") as w:
+                w.setnchannels(2)
+                w.setsampwidth(2)
+                w.setframerate(48000)
+                w.writeframes(b"".join(pieces))
+            if state is not None:
+                (self.folder / f"{name}.npz").write_bytes(pack(state))
+            about = {"talk": order.get("talk", ""), "why": order.get("why", ""), "at": round(at, 3),
+                     "seconds": round(len(pieces) * 0.02, 2), "about": order.get("about") or {}}
+            new = self.folder / f"{name}.clip.new"
+            new.write_text(json.dumps(about))
+            os.replace(new, self.folder / f"{name}.clip.json")
+        except (OSError, TypeError, ValueError):
+            log.warning("a clip for the talk log could not be kept")
+
+
+def run(mic: str, speaker: str, net: str, state: str | None, keep: str | None, clock: bool = False,
+        clips: str | None = None) -> int:
     record = subprocess.Popen(
         [*first("pw-record"), "--raw", "--rate", "48000", "--channels", "2", "--channel-map", "FL,FR",
          "--format", "s16", "--latency", "20ms", "--target", "0", "-P",
@@ -383,6 +467,7 @@ def run(mic: str, speaker: str, net: str, state: str | None, keep: str | None, c
     beat = beats.get(mic) if clock else None
     ears = Listener(Net(net), beat, memory.get(), clock)
     tape: list[bytes] = []                      # the last 6 s, only with --keep
+    recorder = Recorder(clips)
     kept_at, count = None, {"lower": 0, "stop": 0, "back": 0}
     fd, have, busy, steps, told, silent = record.stdout.fileno(), b"", 0.0, 0, time.monotonic(), 0
     orders = [] if sys.stdin is None or sys.stdin.isatty() else [sys.stdin.fileno()]
@@ -397,12 +482,19 @@ def run(mic: str, speaker: str, net: str, state: str | None, keep: str | None, c
             if not ready:
                 log.warning("nothing was recorded for 5 s")
                 return 1
-            if orders and orders[0] in ready:   # {"louder": 1.5}
+            if orders and orders[0] in ready:   # {"louder": 1.5}, {"clip": ...}, {"talk": true}
                 told_us = os.read(orders[0], 1 << 12)
                 orders = orders if told_us else []
                 for line in told_us.splitlines():
                     try:
-                        ears.louder(float(np.clip(json.loads(line)["louder"], 0.05, 20.0)))
+                        order = json.loads(line)
+                        if "clip" in order:
+                            recorder.order(order)
+                            continue
+                        if "talk" in order:     # its knowledge is kept only while a talk is logged
+                            recorder.live = 50 * 3600 if order["talk"] else 0
+                            continue
+                        ears.louder(float(np.clip(order["louder"], 0.05, 20.0)))
                     except (ValueError, KeyError, TypeError):
                         log.warning("an order was not understood")
             if fd not in ready:
@@ -421,10 +513,13 @@ def run(mic: str, speaker: str, net: str, state: str | None, keep: str | None, c
                     log.warning("the microphone has been sending nothing but zeros for 10 s")
                     return 1
                 was = ears.speaking
+                recorder.feed(piece, ears)
                 said = ears.feed(x[:, 0], x[:, 1])
                 if said:
                     count[said] += 1
                     note = {"do": said, "ago": round((ears.k - ears.since) * 0.02 + 0.06, 2), "p": round(ears.p, 2)}
+                    if clips:
+                        note["n"] = ears.numbers()
                     if said == "stop":
                         note["words"] = base64.b64encode(ears.words()).decode()
                         note["hers"] = base64.b64encode(ears.hers()).decode()
@@ -479,12 +574,13 @@ def main() -> int:
     ap.add_argument("--net", default=str(Path(__file__).with_name("cutin.npz")))
     ap.add_argument("--state", default=None, help="the folder that keeps the room and the microphone's beat")
     ap.add_argument("--keep", default=None, help="for tests: keep 6 s of sound around each decision here")
+    ap.add_argument("--clips", default=None, help="the talk log: a folder for the clips of sound it asks for")
     ap.add_argument("--mic-clock", action="store_true", help="the microphone's clock is wrong ([audio] mic_clock_repair)")
     a = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s", stream=sys.stderr)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     try:
-        return run(a.mic, a.speaker, a.net, a.state, a.keep, a.mic_clock)
+        return run(a.mic, a.speaker, a.net, a.state, a.keep, a.mic_clock, a.clips)
     except (KeyboardInterrupt, BrokenPipeError):
         return 0
 
@@ -498,8 +594,9 @@ class CutIn:
     `{"do": "level", "db": how loud she arrived at the microphone, "top": the share of it at its very limit}`; with
     "stop" come the person's `words` so far, and `hers`: what she was saying meanwhile (16 kHz PCM16, base64)."""
 
-    def __init__(self, on_word, state: str | None = None, keep: str | None = None, clock: bool = False):
-        self.on_word, self.state, self.keep, self.clock = on_word, state, keep, clock
+    def __init__(self, on_word, state: str | None = None, keep: str | None = None, clock: bool = False,
+                 clips: str | None = None):
+        self.on_word, self.state, self.keep, self.clock, self.clips = on_word, state, keep, clock, clips
         self._task = self._proc = None
         self._volume = self._loop = None
 
@@ -517,6 +614,10 @@ class CutIn:
                 p.stdin.write(json.dumps(order).encode() + b"\n")
             except (OSError, RuntimeError):
                 log.warning("the listener could not be told of the new volume")
+
+    def ask(self, order: dict):
+        """An order of the talk log: a clip, or whether a talk is on."""
+        self._tell(order)
 
     async def start(self, mic: str, speaker: str):
         self._loop = asyncio.get_running_loop()
@@ -536,7 +637,7 @@ class CutIn:
                 p.kill()
 
     async def _run(self, mic: str, speaker: str):
-        more = [a for k, v in (("--state", self.state), ("--keep", self.keep)) if v for a in (k, v)]
+        more = [a for k, v in (("--state", self.state), ("--keep", self.keep), ("--clips", self.clips)) if v for a in (k, v)]
         more += ["--mic-clock"] if self.clock else []
         while True:
             self._proc = p = await asyncio.create_subprocess_exec(

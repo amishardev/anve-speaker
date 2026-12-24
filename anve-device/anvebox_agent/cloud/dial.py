@@ -17,6 +17,8 @@ import logging
 import socket
 from urllib.parse import urlsplit
 
+from . import netlog
+
 log = logging.getLogger("anvebox.dial")
 
 GAPS = (0.7, 0.8, 1.0, 1.5, 2.0, 3.0)  # seconds until one more call is opened; the last one repeats
@@ -32,8 +34,17 @@ async def dial(url: str, timeout: float, dead_after: float | None = None) -> soc
     loop = asyncio.get_running_loop()
     began = loop.time()
     end = began + timeout
-    async with asyncio.timeout_at(end):
-        places = await loop.getaddrinfo(parts.hostname, port, type=socket.SOCK_STREAM)
+    name = parts.path.rsplit("/", 1)[-1]  # which of the box's lines: link, voice, log, meeting
+    try:
+        async with asyncio.timeout_at(end):
+            places = await loop.getaddrinfo(parts.hostname, port, type=socket.SOCK_STREAM)
+    except (OSError, TimeoutError) as error:
+        netlog.tell("dial", line=name, ok=False, step="name", name_ms=netlog.ms(loop.time() - began), opened=0,
+                    error=netlog.how(error))
+        raise
+    named = loop.time()
+    started: dict[asyncio.Task, tuple[int, float]] = {}
+    turned_down = 0
     waiting: dict[asyncio.Task, tuple] = {}
     said_no: set[tuple] = set()
     no: Exception | None = None
@@ -44,7 +55,8 @@ async def dial(url: str, timeout: float, dead_after: float | None = None) -> soc
                 fresh = [place for place in places if place not in said_no] or places
                 place = fresh[opened % len(fresh)]
                 said_no.discard(place)
-                waiting[asyncio.create_task(_call(place))] = place
+                call = asyncio.create_task(_call(place))
+                waiting[call], started[call] = place, (opened + 1, now)
                 next_at = now + GAPS[min(opened, len(GAPS) - 1)]
                 opened += 1
             done, _ = await asyncio.wait(
@@ -54,13 +66,19 @@ async def dial(url: str, timeout: float, dead_after: float | None = None) -> soc
             if answered:
                 if opened > 1:
                     log.info("the cloud answered after %.1f s, with %d calls opened", loop.time() - began, opened)
-                del waiting[answered[0]]
+                place = waiting.pop(answered[0])
                 line = answered[0].result()
+                now = loop.time()
+                number, since = started[answered[0]]
+                netlog.tell("dial", line=name, ok=True, name_ms=netlog.ms(named - began), answered_ms=netlog.ms(now - since),
+                            took_ms=netlog.ms(now - began), opened=opened, answered=number, turned_down=turned_down,
+                            silent=sum(now - started[call][1] > 0.6 for call in waiting), address=str(place[4][0]))
                 if dead_after:
                     _watch_over(line, dead_after)
                 return line
             for call in done:
                 no = call.exception()
+                turned_down += 1
                 said_no.add(waiting.pop(call))
             if done and not said_no.issuperset(places):
                 next_at = loop.time()  # the next address at once
@@ -71,6 +89,9 @@ async def dial(url: str, timeout: float, dead_after: float | None = None) -> soc
         for call in waiting:
             call.add_done_callback(_hang_up)
             call.cancel()
+    netlog.tell("dial", line=name, ok=False, step="call", name_ms=netlog.ms(named - began), opened=opened,
+                turned_down=turned_down, silent=opened - turned_down, took_ms=netlog.ms(loop.time() - began),
+                error=netlog.how(no) if no else "TimeoutError")
     raise no or TimeoutError(f"no answer to {opened} calls in {timeout:g} s")
 
 

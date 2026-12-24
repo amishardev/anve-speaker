@@ -43,6 +43,7 @@ import time
 from pathlib import Path
 
 from anvebox_agent import __version__ as AGENT_VERSION
+from anvebox_agent.cloud import netlog
 from anvebox_agent.cloud.claim import CloudClaim
 from anvebox_agent.cloud.link import WebSocketLink
 from anvebox_agent.identity import Identity
@@ -53,6 +54,7 @@ from anvebox_agent.redact import Secret
 from . import config as C
 from . import ident
 from .speakerlink import SpeakerPort
+from .talklog import net_notes
 
 log = logging.getLogger("anve.boxlink")
 
@@ -567,6 +569,7 @@ async def run(cfg: dict):
     link, claim, agent, disk = build(identity, b["cloud"], agent=agent, speaker=speaker)
     log.info("box %s: linking to %s (owner on record: %s; protocol %d)", identity.device_id, link.url,
              "yes" if disk.claimed else "no", 2 if speaker else 1)
+    netlog.listen(net_notes(STATE_DIR / "talklog"))          # the talk log, on a box the cloud logs (D283)
     link.start()
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()

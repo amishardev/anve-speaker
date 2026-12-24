@@ -38,6 +38,8 @@ LINK_SIGNING_PREFIX = "anvebox-link-v1"
 VOICE_SIGNING_PREFIX = "anvebox-voice-v1"
 # Recording a meeting through the box (part D): its own text again.
 MEETING_SIGNING_PREFIX = "anvebox-meeting-v1"
+# Handing over a test box's talk log (part F): its own text too.
+LOG_SIGNING_PREFIX = "anvebox-log-v1"
 CLAIM_HASH_PREFIX = "anvebox-claim-v1"
 
 
@@ -62,6 +64,11 @@ def link_message(nonce: str, device_id: str) -> bytes:
 def voice_message(nonce: str, device_id: str) -> bytes:
     """The exact bytes a box signs to open a voice talk (box voice)."""
     return f"{VOICE_SIGNING_PREFIX}:{nonce}:{device_id}".encode()
+
+
+def log_message(nonce: str, device_id: str) -> bytes:
+    """The exact bytes a box signs to hand over its talk log (part F)."""
+    return f"{LOG_SIGNING_PREFIX}:{nonce}:{device_id}".encode()
 
 
 def meeting_message(nonce: str, device_id: str) -> bytes:
@@ -102,6 +109,9 @@ class Identity:
 
     def sign_meeting_challenge(self, nonce: str) -> str:
         return b64u(self._private_key().sign(meeting_message(nonce, self.device_id)))
+
+    def sign_log_challenge(self, nonce: str) -> str:
+        return b64u(self._private_key().sign(log_message(nonce, self.device_id)))
 
     def registration_record(self) -> dict:
         """Everything the cloud needs to know about this box. Public only."""

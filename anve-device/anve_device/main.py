@@ -35,6 +35,8 @@ from .cutin import CutIn
 from .dsp import Agc
 from .ident import state_dir
 from .playback import EARCONS, EchoCancel, Playback, tone
+from .netwatch import NetWatch
+from .talklog import Trail, code
 from .turn import Turn
 from .wake import RATE, Burst, Enrolled, Head, Segmenter, SileroVAD, Spotter
 
@@ -88,8 +90,15 @@ class Device:
                              on_state=self.on_devices, on_loaded=self.on_canceller,
                              clock_repair=a["mic_clock_repair"])
         self.capture = Capture(EchoCancel.SOURCE)
+        spool = str(state_dir() / "talklog")
         self.cutin = CutIn(self.on_cut_in, str(state_dir()), w["cut_in_keep"] or None,
-                           clock=bool(a["mic_clock_repair"])) if w["cut_in"] else None
+                           clock=bool(a["mic_clock_repair"]), clips=spool) if w["cut_in"] else None
+        # The talk log (ANVE Box D282): does nothing unless the cloud logs this box's talks.
+        self.trail = Trail(Path(spool), clip=self.cutin.ask if self.cutin else None)
+        if backend == "anve-box":
+            from anvebox_agent.cloud import netlog
+            netlog.listen(self.trail.net)             # what becomes of its lines to the cloud (D283)
+        self.her_text = ""                            # what she has said in this answer, for the log
         self.cut: dict | None = None                  # an answer just cut off, until it is certain that somebody spoke
                                                       # ("held": only paused, and nothing of the room goes out yet)
         self.voiced = 0                               # frames with speech in them so far (40 ms each)
@@ -98,6 +107,7 @@ class Device:
         self.mistakes: list[float] = []               # when she had stopped, and nobody had spoken
         self.voice_db = self._kept_level()            # her voice, this much softer than the volume says (see _her_level)
         self.too_loud = False                         # her last answer was at the microphone's limit
+        self.heard_by: dict = {}                      # the listener's numbers at the last stop, for the log
         self.deaf_until = 0.0                         # ...twice in a short time: she speaks on until then
         self.playback = Playback(EchoCancel.SINK, jitter_ms=a["jitter_ms"],
                                  tail_ms=a["output_tail_ms"])
@@ -477,6 +487,9 @@ class Device:
             self.srv = {"s": m.get("s", "idle"), "cloud": m.get("cloud", 0),
                         "rec": m.get("rec", 0)}
             s = self.srv["s"]
+            self.trail.note("state", s=s)
+            if s == "idle" and not self.srv["cloud"]:
+                self._log_talk("")
             if s == "listening" and self.srv["cloud"]:
                 self.heard, self.drop_reply_until = "", 0.0       # a new request begins
                 self.skill_done_for = ""
@@ -502,12 +515,16 @@ class Device:
             # stream only while the server is listening; it tells us when to stop
             was = self.streaming
             self.streaming = self.srv["s"] == "listening" and not self.muted
+            if s == "listening":
+                self.her_text = ""
             if self.streaming and not was:
                 self.turn.start(waiting=False)        # a follow-up: the server is listening already
             elif was and not self.streaming:
                 t = self.turn.stats                   # numbers only, never what was said
                 log.info("turn over: began by %s after %.1f s of waiting, %d pause frames held back, "
                          "%d of them never sent", t["began"] or "?", t["waited"] * 0.04, t["held"], t["dropped"])
+                self.trail.note("mic_turn", began=t["began"], waited_s=round(t["waited"] * 0.04, 2), held=t["held"],
+                                dropped=t["dropped"])
                 self.turn.stats = {"held": 0, "dropped": 0, "waited": 0, "began": ""}
             if not self.streaming:
                 self.send_from = None
@@ -531,6 +548,12 @@ class Device:
             self.reply_until = 0.0
             if self.cut and self.cut.get("held"):     # ANVE Box stopped her for good: it heard a person
                 await self._spoke(self.cut, "the cloud heard a person", told=True)
+        elif t == "log":
+            self._log_talk(str(m.get("talk") or ""))
+        elif t == "clip":
+            self.trail.clip("marked", before=min(40.0, float(m.get("before") or 40.0)), after=float(m.get("after") or 0.0))
+        elif t == "line":
+            self.trail.note("line", up=bool(m.get("up")), **({"away_s": m["away_s"]} if "away_s" in m else {}))
         elif t == "cut":
             cut = self.cut
             if cut and cut.get("held") and cut["id"] == m.get("id"):
@@ -571,6 +594,7 @@ class Device:
             self.offers.offer()
         elif t == "transcript.out":
             log.debug("%s %s", t, m.get("text"))
+            self.her_text = (self.her_text + str(m.get("text") or ""))[-240:]
             self.offers.anve_said(str(m.get("text") or ""))
             if "?" in str(m.get("text") or "") or "？" in str(m.get("text") or ""):
                 self.anve_asked = True
@@ -784,6 +808,7 @@ class Device:
             voiced, quiet = self._flags.popleft() if len(self._flags) > self.agc.lookahead else (False, True)
             self.buf.append((idx - self.agc.delay_samples, frame, voiced, quiet))
             now = time.monotonic()
+            self.trail.frame(now < self.reply_until, speech, self.agc.level_in)
             if self.ring:
                 self.ring.level(self.playback.level if getattr(self, "_look", "") == "speaking"
                                 else self.agc.meter())
@@ -1002,6 +1027,11 @@ class Device:
             # do nothing with it, so a phrase being recorded does not wake the speaker
             if (pair_file().parent / "record-only").exists():
                 return
+        if not d["wake"] and (float(d.get("model") or 0) >= 0.5 * (self.spotter.head_limit or 1)
+                              or float(d.get("score") or 0) >= 0.3):
+            # nearly her name: kept only if a talk follows within seconds (talklog.py)
+            self.trail.note("wake_near", score=round(float(d.get("score") or 0), 2), model=d.get("model"), ms=d["ms"],
+                            text=str(d.get("text") or "")[:80])
         # what the room said stays out of the journal unless someone asks for DEBUG
         log.debug("spotter: %.1f s segment, %d ms, wake=%s barge=%s vetoed=%s heard %r",
                   len(pcm) / 32000, d["ms"], d["wake"], d["barge"], d["vetoed"], d["text"][:80])
@@ -1039,7 +1069,11 @@ class Device:
         if d["wake"] and start != self.last_wake_start:
             self.last_wake_start = start
             self.stats["wakes"] += 1
+            if self.cut and self.cut.get("held"):
+                self.trail.note("spoke", id=self.cut["id"], why="wake")
             self.cut = None                           # her name settles it: the paused answer is done with
+            self.trail.note("wake", score=round(float(d["score"]), 2), ms=d["ms"], by="voice" if by_voice else "words",
+                            over_her=speaking, text=str(d.get("text") or "")[:80])
             if self.body:
                 self.body.wake()
             if speaking:
@@ -1082,6 +1116,36 @@ class Device:
 
     # ---------- somebody speaks while ANVE speaks (cutin.py) ----------
 
+    def _log_talk(self, talk: str):
+        """The cloud logs this talk (its id), or the talk is over ("")."""
+        if not talk:
+            if self.trail.on:
+                self.trail.end()
+                if self.cutin:
+                    self.cutin.ask({"talk": False})
+            return
+        self.trail.begin(talk)
+        if self.cutin:
+            self.cutin.ask({"talk": True})
+        self.trail.note("box", listener=code(), volume=self.cfg["audio"]["speaker_volume"], voice_db=self.voice_db, rewired=self.ec.rewired,
+                        cut_in=bool(self.cutin), deaf=self.deaf_until > time.monotonic())
+        # The sound of the talk's beginning: from two seconds before her name was heard, never more.
+        woke = next((e["at"] for e in reversed(self.trail.events) if e["kind"] == "wake"), self.trail.clock())
+        self.trail.clip("wake", before=min(12.0, 2.0 + self.trail.clock() - woke), after=4.0)
+
+    async def _log_health(self):
+        """Once a minute in a logged talk: how the box is doing."""
+        while True:
+            await asyncio.sleep(60)
+            if not self.trail.on:
+                continue
+            try:
+                heat = int(Path("/sys/class/thermal/thermal_zone0/temp").read_text()) / 1000
+                self.trail.note("health", load=round(os.getloadavg()[0], 2), heat=round(heat, 1), rewired=self.ec.rewired,
+                                mic=self.mic_ok, speaker=self.speaker_ok)
+            except (OSError, ValueError, AttributeError):
+                pass
+
     def _may_cut_in(self) -> bool:
         """Is this a moment in which a person may simply speak over ANVE? While her answer plays in a talk, also
         with music turned down under it: the listener takes out all that goes to the speaker. (Until 22 Dec 2026
@@ -1092,9 +1156,14 @@ class Device:
     async def on_cut_in(self, word: dict):
         do = word.get("do")
         if do == "level":
+            self.trail.note("level", db=word.get("db"), top=word.get("top"), s=word.get("s"), voice_db=self.voice_db)
             self._her_level(word)
             return
+        if self.trail.on:
+            self.trail.note({"stop": "sure", "lower": "lower", "back": "back"}.get(str(do), "listener"), ago=word.get("ago"),
+                            may=self._may_cut_in(), **(word.get("n") or {}))
         if do == "stop" and self._may_cut_in():
+            self.heard_by = word.get("n") or {}
             self.doubt, self.kept_back = 0.0, []
             await self._cut_in(float(word.get("ago") or 0.5), base64.b64decode(word.get("words") or ""),
                                base64.b64decode(word.get("hers") or ""))
@@ -1115,6 +1184,7 @@ class Device:
         """Somebody began while she was ending, and it became certain only after her last word: nothing is left to
         stop, but the beginning of their sentence must not be lost ("Shall I go on?" "Haan!")."""
         self.doubt, self.kept_back = 0.0, []                   # the words go up to this moment
+        self.trail.note("late", words_s=round(len(words) / 32000, 2))
         self.reply_until = 0.0                                 # once: the listener goes on naming the same person
         log.info("somebody began as the answer ended: their words from the first one (%.1f s)", len(words) / 32000)
         for i in range(0, len(words) - FRAME * 2 + 1, FRAME * 2):
@@ -1233,6 +1303,10 @@ class Device:
         self.cut = cut = {"id": self.client.hold(), "rest": self.playback.cut(), "words": words, "held": True,
                           "at": time.monotonic(), "from": self.index, "answered": False, "real": None}
         self.reply_until = 0.0
+        self.trail.note("pause", id=cut["id"], ago=ago, volume=self.cfg["audio"]["speaker_volume"], voice_db=self.voice_db,
+                        her_words=self.her_text[-160:], rest_s=round(len(cut["rest"]) / 48000, 1),
+                        **{k: v for k, v in self.heard_by.items() if k not in ("p",)}, p=self.heard_by.get("p"))
+        self.trail.clip("pause", id=cut["id"])
         log.info("somebody may be speaking over the answer (since %.2f s): pausing", ago)
         self.look()
         # ANVE Box listens to what was heard beside what she was saying, and says which it was (on_json, "cut")
@@ -1268,6 +1342,7 @@ class Device:
         if self.cut is not cut:
             return
         self.cut = None
+        self.trail.note("spoke", id=cut["id"], why=why, after_s=round(time.monotonic() - cut["at"], 2), told=told)
         log.info("somebody spoke over the answer (%s, %.1f s after she paused)", why, time.monotonic() - cut["at"])
         await self.client.send({"type": "wake", "word": "", "score": 1.0, "cut": cut["id"], "told": told})
         words = cut["words"]
@@ -1283,6 +1358,7 @@ class Device:
         self.cut = None
         rest = cut["rest"] + self._soft(self.client.take_back())
         silent = time.monotonic() - cut["at"]
+        self.trail.note("resume", id=cut["id"], silent_s=round(silent, 2), judged=cut["real"], rest_s=round(len(rest) / 48000, 1))
         await self.client.send({"type": "cut", "id": cut["id"], "resumed": round(silent, 1)})
         if not rest or self.playback.active:
             self.look()
@@ -1607,7 +1683,13 @@ class Device:
         tasks = [asyncio.create_task(c) for c in (
             self.ec.run(), self.mic_loop(), self.client.run(), self.ticker(),
             self.bluetooth_keeper(), self.keep_speaker_awake(), self.route_watchdog(),
-            self.media_watch(), self._meeting_leftovers())]
+            self.media_watch(), self._meeting_leftovers(), self._log_health())]
+        if (self.cfg.get("voice") or {}).get("backend") == "anve-box":
+            def busy() -> bool:
+                return self.streaming or self.playback.active or bool(self.srv.get("cloud")) or bool(self.meeting)
+            cloud = self.cfg["boxlink"]["cloud"]
+            tasks.append(asyncio.create_task(self.trail.run(cloud, self.client.identity, busy)))
+            tasks.append(asyncio.create_task(NetWatch(self.trail.net, cloud, wanted=lambda: self.trail.logged, busy=busy).run()))
         if self.app:
             tasks.append(asyncio.create_task(self.app.run()))
         if self.body:

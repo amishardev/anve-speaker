@@ -94,6 +94,7 @@ class BoxVoice:
         self._cloud_ends = False                           # `ready` said ends: "cloud" (part C, D103)
         self.cuts = False                                  # `ready` said cut: 1 (part C, D280): the cloud never stops
                                                            # her by itself; this speaker says when somebody speaks over her
+        self._lost_at = 0.0                                # when the talk's line broke, until it is back
         self._cut_n = 0                                    # the number of the last such moment in this talk
         self._stop = asyncio.Event()
 
@@ -183,6 +184,7 @@ class BoxVoice:
         self._q.clear()
         self._said.clear()
         self._leaving = self._cut_off = False
+        self._lost_at = 0.0
         if not self._call(**({"opening": opening} if opening else {})):
             return False
         self._task = asyncio.create_task(self._run_talk(self.talk))
@@ -255,7 +257,9 @@ class BoxVoice:
             broke = reason == "dropped" and talk.ready.is_set()
             if broke and not self._leaving:
                 log.info("the line broke in the middle of the talk")
+                await self._emit({"type": "line", "up": False})
                 until, lost = now + AGAIN_S, ended
+                self._lost_at = now
             elif not until or reason not in ("dropped", "unreachable", "failed", "busy"):
                 break
             # "busy": the cloud has not let go of the talk on the broken line yet
@@ -374,6 +378,11 @@ class BoxVoice:
             self._ready_t = time.monotonic()
             self._cloud_ends = ev.get("ends") == "cloud"
             self.cuts = ev.get("cut") == 1
+            if isinstance(ev.get("log"), str):             # a test box: this talk is logged (talklog.py, D282)
+                await self._emit({"type": "log", "talk": ev["log"]})
+            if self._lost_at:                                # the line that broke is back
+                await self._emit({"type": "line", "up": True, "away_s": round(time.monotonic() - self._lost_at, 2)})
+                self._lost_at = 0.0
             log.info("ANVE is listening (%.1f s after the wake word; this talk may last %s s)",
                      self._ready_t - self._opened_t, ev.get("limit"))
             await self._say_state("listening")
@@ -419,6 +428,9 @@ class BoxVoice:
         elif t == "cut":
             # D280: the cloud has listened to what this speaker heard when it paused her: a person, or nobody
             await self._emit({"type": "cut", "id": ev.get("id"), "real": ev.get("real")})
+        elif t == "clip":
+            # D282: the person said that something was wrong: the sound of the last seconds is kept
+            await self._emit({"type": "clip", "before": ev.get("before"), "after": ev.get("after")})
         elif t == "warning":
             log.info("a minute of this talk is left")
         elif t == "offer":

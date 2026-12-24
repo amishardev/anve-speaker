@@ -13,6 +13,7 @@ import asyncio
 import json
 import logging
 import random
+import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Awaitable, Callable, Protocol
@@ -21,6 +22,7 @@ from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed, InvalidHandshake, InvalidURI
 
 from ..identity import Identity
+from . import netlog
 from .dial import dial
 
 log = logging.getLogger("anvebox.link")
@@ -104,6 +106,10 @@ class WebSocketLink:
         self._last_status: dict | None = None
         self._retry = timings.first_retry
         self._last_attempt = float("-inf")
+        self._line = None  # the open socket, and when things happened to it, for netlog
+        self._began = self._dialled = 0.0
+        self._up_at: float | None = None
+        self._why: dict = {}
         self.state = "stopped"  # stopped | waiting | connecting | connected
         self.last_problem: str | None = None
 
@@ -222,8 +228,12 @@ class WebSocketLink:
         """One connection, from opening to closing. Returns what happened:
         "ended" (it was up), "failed", or "registered" (the cloud didn't know
         the box, and it has now been registered)."""
+        self._began, self._up_at, self._why = time.monotonic(), None, {}
+        line = None
         try:
             line = await dial(self.url, self.t.open_timeout, 30)  # a broken one is noticed in 30 s, not 90
+            self._dialled = time.monotonic()
+            self._line = line
             async with connect(
                 self.url,
                 sock=line,
@@ -238,6 +248,8 @@ class WebSocketLink:
             code = exc.rcvd.code if exc.rcvd is not None else None
             # Since milestone 2.6 the cloud says why it closed, in plain words.
             reason = _printable(exc.rcvd.reason) if exc.rcvd is not None else ""
+            self._why = {"code": code, "said": reason, "error": netlog.how(exc.__cause__) if exc.__cause__ else "",
+                         **netlog.tcp(line)}
             if self._connected:
                 if reason:
                     log.info("the cloud closed the link (%s: %s)", code, reason)
@@ -258,8 +270,13 @@ class WebSocketLink:
             return "failed"
         except (OSError, asyncio.TimeoutError, InvalidHandshake, InvalidURI, LinkProtocolError) as exc:
             self.last_problem = f"can't reach the cloud ({type(exc).__name__})"
+            self._why = {"error": netlog.how(exc)}
             return "failed"
         finally:
+            now = time.monotonic()
+            netlog.tell("line_closed", line="link", was_open=self._up_at is not None,
+                        up_s=round(now - self._up_at, 1) if self._up_at else 0.0, took_ms=netlog.ms(now - self._began), **self._why)
+            self._line = None
             self._went_down()
 
     async def _talk(self, ws) -> None:
@@ -299,6 +316,10 @@ class WebSocketLink:
         self._retry = self.t.first_retry
         self._outbox = asyncio.Queue()
         self._last_status = None
+        self._up_at = time.monotonic()
+        netlog.tell("line_open", line="link", took_ms=netlog.ms(self._up_at - self._began),
+                    dial_ms=netlog.ms(self._dialled - self._began), hello_ms=netlog.ms(self._up_at - self._dialled),
+                    **netlog.tcp(self._line))
         log.info("connected to the cloud")
         owner = welcome.get("owner") if isinstance(welcome.get("owner"), dict) else {}
         try:

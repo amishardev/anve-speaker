@@ -363,6 +363,8 @@ async def test_speaker_side():
                               send_from=None, streaming=False, wake_t=0.0, segmenter=types.SimpleNamespace(reset=lambda: None), look=lambda: None,
                               client=types.SimpleNamespace(send=client_send, take_back=lambda: b"\x05\x00" * 2400))
     sent = []
+    d.trail = types.SimpleNamespace(on=False, note=lambda *a, **k: None, clip=lambda *a, **k: None)
+    d.her_text, d.heard_by, d.cfg = "", {}, {"audio": {"speaker_volume": 0.5}}
 
     async def send_audio(f):
         sent.append(f)
