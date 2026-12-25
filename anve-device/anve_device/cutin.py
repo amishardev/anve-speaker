@@ -469,7 +469,7 @@ def run(mic: str, speaker: str, net: str, state: str | None, keep: str | None, c
     tape: list[bytes] = []                      # the last 6 s, only with --keep
     recorder = Recorder(clips)
     kept_at, count = None, {"lower": 0, "stop": 0, "back": 0}
-    fd, have, busy, steps, told, silent = record.stdout.fileno(), b"", 0.0, 0, time.monotonic(), 0
+    fd, have, busy, steps, told, silent = record.stdout.fileno(), b"", 0.0, 0, time.monotonic(), -1  # -1: nothing heard yet
     orders = [] if sys.stdin is None or sys.stdin.isatty() else [sys.stdin.fileno()]
     try:
         if not _join(mic, speaker):
@@ -508,9 +508,13 @@ def run(mic: str, speaker: str, net: str, state: str | None, keep: str | None, c
                 piece, have = have[:BLOCK], have[BLOCK:]
                 t = time.perf_counter()
                 x = np.frombuffer(piece, dtype="<i2").reshape(-1, 2).astype(np.float64)
-                silent = 0 if x[:, 0].any() else silent + 1
+                heard = bool(x[:, 0].any())
+                if heard and silent != 0:
+                    tell_silent(False)
+                silent = 0 if heard else max(0, silent) + 1
                 if silent > 500:
                     log.warning("the microphone has been sending nothing but zeros for 10 s")
+                    tell_silent(True)
                     return 1
                 was = ears.speaking
                 recorder.feed(piece, ears)
@@ -565,6 +569,17 @@ def _tape(folder: str, tape: list[bytes]):
             w.writeframes(b"".join(tape))
     except OSError:
         log.warning("could not keep %s", path)
+
+
+SILENT = Path(os.environ.get("RUNTIME_DIRECTORY", "/run/anve").split(":")[0]) / "mic-silent"
+
+
+def tell_silent(silent: bool) -> None:
+    """For the watchman (watchman.py), which can switch the microphone's USB port off and on."""
+    try:
+        SILENT.touch() if silent else SILENT.unlink(missing_ok=True)
+    except OSError:
+        pass                                 # no such folder here (a test, a laptop)
 
 
 def main() -> int:

@@ -1,0 +1,15 @@
+# Restarts the Pi when its input chip has hung, and wakes a microphone that came back mute
+# (anve_device/watchman.py). Installed by tools/install_watchman.sh, which fills in @HOME@.
+[Unit]
+Description=ANVE smart speaker: watchman (the input chip, a silent microphone)
+After=multi-user.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -I @HOME@/anve-device/anve_device/watchman.py
+Restart=always
+RestartSec=20
+SyslogIdentifier=anve-watchman
+
+[Install]
+WantedBy=multi-user.target
