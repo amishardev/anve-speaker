@@ -1,0 +1,45 @@
+# Keeps the person's small apps (ANVE Box docs/box-cloud-agreement.md, part G): only their rows, never a
+# program of theirs. Its own user, with no way to anything else on this box. Installed by
+# tools/install_apps.sh, which fills in @CLOUD@.
+[Unit]
+Description=ANVE Box: the person's small apps
+After=NetworkManager.service
+ConditionPathExists=/etc/anvebox/identity.json
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=anve-apps
+Group=anve-apps
+LoadCredential=identity:/etc/anvebox/identity.json
+StateDirectory=anve-apps
+StateDirectoryMode=0700
+WorkingDirectory=/opt/anve-apps
+Environment=PYTHONUNBUFFERED=1 PYTHONPATH=/opt/anve-apps/lib:/opt/anve-apps PYTHONDONTWRITEBYTECODE=1
+ExecStart=/usr/bin/python3 -m anvebox_agent.cloud.apps --cloud @CLOUD@ --folder /var/lib/anve-apps
+Restart=always
+RestartSec=5
+SyslogIdentifier=anve-apps
+# Her voice comes first: this only takes what is left, and little of it.
+Nice=10
+CPUWeight=20
+CPUQuota=50%
+TasksMax=32
+OOMScoreAdjust=500
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+LockPersonality=true
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallFilter=@system-service
+
+[Install]
+WantedBy=multi-user.target
