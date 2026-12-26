@@ -340,9 +340,12 @@ class Playback:
                 continue
             n = len(pcm)
             now = time.monotonic()
-            if now - self._last_write > 1.0:
+            if now - max(self._last_write, self._play_until) > 1.0:
                 # starting after a pause: wait for a little audio to build up, and give a
-                # sink that went to sleep (Bluetooth does) some silence to wake up on
+                # sink that went to sleep (Bluetooth does) some silence to wake up on.
+                # A pause is counted from the end of what was playing, not from when it was
+                # written: the rest of a stopped answer is one piece of several seconds, and
+                # what follows it got this silence in the middle of a word (26 Dec 2026)
                 t0 = now
                 while self._queued < self.jitter_bytes and time.monotonic() - t0 < 0.15:
                     await asyncio.sleep(0.01)

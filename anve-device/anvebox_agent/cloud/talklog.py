@@ -102,7 +102,15 @@ async def send_log(cloud_url: str, identity: Identity, items: Iterable[Item], *,
                     return "busy"
                 data = await asyncio.to_thread(item.path.read_bytes)
                 if item.kind == "events":
-                    await ws.send(json.dumps({"type": "events", "batch": str(number), "events": json.loads(data)}))
+                    try:
+                        events = json.loads(data)
+                    except ValueError:
+                        # The power went while it was being written. Nothing can be made of it, and the rest goes on:
+                        # two such files, empty, held up all that came after them for two days (24 to 26 Dec 2026).
+                        log.warning("a file of the talk log is damaged (%d bytes), and is thrown away", len(data))
+                        done(item)
+                        continue
+                    await ws.send(json.dumps({"type": "events", "batch": str(number), "events": events}))
                     wanted = ("batch", str(number))
                 elif 0 < len(data) <= CLIP_MAX:
                     await ws.send(json.dumps({
