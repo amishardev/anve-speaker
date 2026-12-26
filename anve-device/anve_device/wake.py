@@ -44,6 +44,9 @@ STOP_WORDS = {"stop", "cancel", "quiet", "enough", "pause", "silence", "shut"}
 # orders over music ("agla lagao", "Kesariya laga do") read as one; nor did any of 89 clips of loud music alone (26 Dec 2026).
 STOP_HINT = "Hey ANVE, ruko. Band karo. Bas karo. Stop the music"
 _STOP_HINDI = re.compile(r"\b(ruko+|roko|rok ?do\w*|ruk ?jao|rook ?ja\w*|band ?(karo?|kar do|ho jao?)|gana ?band? ?karo|bas ?karo?|bos ?karo|chup)\b|^(gana )?bas$")
+# ...and what may stand beside them: "ruko la la dao" is how it once wrote "agla lagao"
+_STOP_TALK = set("ruko rukoo roko rok ruk rook jao jal ja band bandh karo kar kara karna do doi dow ho gana gaana ganabankaro ganabandkaro bas bos "
+                 "baskaro boskaro chup zara the this it one music song isko ise ye yeh please yaar bhai na ab abhi video youtube".split())
 # "Stop after twenty minutes", "bees minute baad band kar dena", "band mat karna": not now, or not at all
 _NOT_NOW = {"after", "in", "baad", "bad", "minute", "minutes", "minat", "mat", "dont", "don't", "nahi", "nehi", "until", "tak"}
 VETO = {"annie", "andy", "anna", "anne", "any", "anyway", "navy", "anvay", "andrew",
@@ -362,8 +365,23 @@ def stop_in(toks: list) -> str:
     rest = toks
     while rest and (rest[0] in GREETING or rest[0] in NAMES or rest[0].startswith("anv")):
         rest = rest[1:]
-    m = _STOP_HINDI.search(" ".join(rest)) if len(rest) <= 5 else None
+    m = _STOP_HINDI.search(" ".join(rest)) if len(rest) <= 5 and set(rest) <= _STOP_TALK else None
     return m.group(0) if m else ""
+
+
+# "Hey ANVE" as this model writes it when it is said over a song: "And we", "What can we stop?", "It's an with
+# what I say is ganico skip" (the owner's box, 26 Dec 2026). Only believed while somebody near is known to speak
+# over the music (cutin.py), and only at the beginning.
+_NAME_LIKE = re.compile(r"^.{0,9}?(an[dn]?[wvb][eiay]|en[dn]?[wv][eiy]|a[mn]y?way|(hey){2,})")
+
+
+_ORDER_LIKE = re.compile(r"skip|next|stop|volume|loud|gan[aeiu]|song|music|agla|agli|pause|play|karo|laga|baja|band|ruko|aage|peech")
+
+
+def name_like(toks: list) -> bool:
+    """Her name, or nearly, at the beginning of a few words, or of an order about the music. "And we should finish
+    the deck today" is neither."""
+    return bool(_NAME_LIKE.match("".join(toks[:5]))) and (len(toks) <= 4 or bool(_ORDER_LIKE.search("".join(toks[1:]))))
 
 
 class Enrolled:
@@ -586,6 +604,21 @@ class Spotter:
         tail = pcm16[-self.max_n * 2:]
         words, _ = self.words(tail, hotwords=STOP_HINT, no_repeat=3)
         return stop_in([t for t in (_norm(w) for w, _s, _e in words) if t])
+
+    def over_music(self, pcm16: bytes) -> dict:
+        """Somebody near spoke over the speaker's own music, which has been turned down since: is it for ANVE?
+        {"stop": the stop order in it or "", "wake", "end_s": where her name ends, "text", "score", "ms"}."""
+        t0 = time.monotonic()
+        words, conf = self.words(pcm16, hotwords=STOP_HINT, no_repeat=3)
+        toks = [t for t in (_norm(w) for w, _s, _e in words) if t]
+        end, how = find_wake(words) or find_wake_anywhere(words), "words"
+        if end is None and self.head and self.head.session is not None and len(pcm16) >= 22400 and \
+                self.head.score(self.embed(pcm16)) >= self.head_limit:
+            end, how = 0.0, "voice"
+        if end is None and name_like(toks):
+            end, how = 0.0, "nearly"                         # where it ends isn't known: all of it goes to the cloud
+        return {"wake": end is not None, "end_s": end or 0.0, "how": how, "stop": stop_in(toks), "text": " ".join(toks),
+                "score": round(conf, 3), "ms": int((time.monotonic() - t0) * 1000)}
 
     def embed(self, pcm16: bytes) -> np.ndarray:
         """One unit vector per 20 ms of the first 3 s of a clip, from the Whisper encoder.

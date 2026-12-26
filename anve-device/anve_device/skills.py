@@ -733,7 +733,10 @@ class Media:
     def set_speaker(self, volume: float):
         """The speaker volume changed: work out how far music must be turned down. The
         sink's volume scale is cubic, so its share is a plain ratio on that scale."""
-        self.cap = min(1.0, self.music_max / max(volume, 0.05)) if self.music_max else 1.0
+        # Above the limit it follows the volume by a third: "raise the volume to 85 %", said over a song, once made
+        # only her voice louder (26 Dec 2026). The song goes down when somebody speaks, so it can be louder now.
+        most = self.music_max + 0.35 * max(0.0, volume - self.music_max)
+        self.cap = min(1.0, most / max(volume, 0.05)) if self.music_max else 1.0
 
     async def recap(self):
         """Put the limit on whatever plays now (a next video is a new player). An episode

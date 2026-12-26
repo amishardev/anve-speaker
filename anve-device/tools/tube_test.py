@@ -117,7 +117,7 @@ async def speaker(**given):
     s = await StandIn().start()
     media = skills.Media(0.3, True, 0.30)
     media.browser = Browser(s)
-    media.set_speaker(0.6)                             # music at half of this speaker's scale: 0.125 as a plain gain
+    media.set_speaker(0.6)                             # above the limit it follows by a third: 0.405 of 0.6, cubed
     told = []
     media.tube = Tube(media.browser, PAGE, on_change=lambda now, why: told.append((why, now)))
     media.tube._new_tab = s.tab
@@ -132,16 +132,19 @@ async def main():
     await wait(lambda: s.levels)
     check("the page gets the song and what else fits", ("play", {"one": NUMB, "others": [END], "similar": True}) in s.calls, s.calls)
     check("it is told to the cloud", told and told[0][0] == "started" and told[0][1]["title"] == "Numb", told)
-    check("under her words: a third as loud as after them, and muffled", s.levels[-1] == (0.0375, True), s.levels)
+    check("under her words: a third as loud as after them, and muffled", s.levels[-1] == (0.09226, True), s.levels)
     check("YouTube's own volume is the usual one once ours is set", await wait(lambda: s.calls[-1] == ("volume", {"level": 35})), s.calls)
     await media.unduck()
-    check("it comes up after the talk", s.levels[-1] == (0.125, False), s.levels)
+    check("it comes up after the talk", s.levels[-1] == (0.30755, False), s.levels)
     n = len(s.levels)
     await media.recap()
     check("nothing is sent when nothing changed", len(s.levels) == n)
     media.set_speaker(0.3)
     await media.recap()
-    check("a quieter speaker lets the music be louder", s.levels[-1] == (1.0, False), s.levels[-1])
+    check("below the limit it is as loud as she is", s.levels[-1] == (1.0, False), s.levels[-1])
+    loud = [v * media.cap for v in (0.3, 0.5, 0.7, 0.85, 1.0) if media.set_speaker(v) is None]
+    check("a louder speaker makes the song louder too", loud == sorted(loud) and loud[0] == 0.3 and 0.45 < loud[3] < 0.55, loud)
+    media.set_speaker(0.3)
     s.place = 50
     await s.say("moved")
     await wait(lambda: told[-1][0] == "moved")
@@ -154,7 +157,7 @@ async def main():
     await wait(lambda: t.paused)
     check("a pause", t.paused and not media.playing and told[-1][1]["paused"] is True)
     check("goes on again", await media.run({"do": "resume"}) == "" and await wait(lambda: t.playing))
-    for order in ({"do": "next"}, {"do": "another"}, {"do": "seek", "by": 30}, {"do": "add", "one": END}):
+    for order in ({"do": "next"}, {"do": "another"}, {"do": "seek", "by": 30}, {"do": "speed", "rate": 2}, {"do": "add", "one": END}):
         check(f"{order['do']} reaches the page", await media.music(dict(order)) and s.calls[-1] == (order["do"], {k: v for k, v in order.items() if k != "do"}), s.calls[-1])
     check("an order this speaker doesn't know", not await media.music({"do": "explode"}))
     check("off", await media.music({"do": "stop"}) and await wait(lambda: t.now is None) is not False and told[-1] == ("stopped", None), told[-1])
@@ -175,7 +178,7 @@ async def main():
     await wait(lambda: s.calls[-1][0] == "volume" and t.now)
     media.set_speaker(0.6)
     await media.recap()
-    check("then YouTube's own volume does it", s.calls[-1] == ("volume", {"level": 4}), s.calls[-1])
+    check("then YouTube's own volume does it", s.calls[-1] == ("volume", {"level": 11}), s.calls[-1])
     s.graph = "ok"
 
     await media.music({"do": "play", "one": END, "similar": True, "repeat": True})

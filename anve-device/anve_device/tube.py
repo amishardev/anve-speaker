@@ -6,7 +6,7 @@ The page stays open, so a song begins in one to two seconds instead of eight. It
 cloud's address: from this machine's own, YouTube refuses most labels' songs.
 
     do({"do": "play", "one": {"id", "title", "by"}, "others": [...], "similar": true, "from": 0})
-    do({"do": "pause" | "resume" | "stop" | "next" | "previous" | "another" | "seek" | "repeat" | "sleep"})
+    do({"do": "pause" | "resume" | "stop" | "next" | "previous" | "another" | "seek" | "repeat" | "speed" | "sleep"})
     now         what plays or is paused, as the page says it, or None
     on_change   told (now, why) each time that changes: started, paused, resumed, moved, ended, stopped, failed
 
@@ -32,7 +32,7 @@ START_S = 15.0                     # after the speaker starts, before the first
 FRESH_S = 6 * 3600.0               # a page older than this is loaded anew once nothing plays
 RESTARTS = 3                       # times an hour a song goes on by itself after its browser or page stopped
 FADE_S = 6.0                       # "off in 20 minutes" fades out
-ORDERS = ("play", "add", "pause", "resume", "stop", "next", "previous", "another", "seek", "repeat", "sleep")
+ORDERS = ("play", "add", "pause", "resume", "stop", "next", "previous", "another", "seek", "repeat", "speed", "sleep")
 
 # In YouTube's frame: its <video> through a low-pass filter (wide open, or 500 Hz: "from the next
 # room", see skills._DUCK_JS) and a gain. Set up once for each <video>, and only if the page's audio

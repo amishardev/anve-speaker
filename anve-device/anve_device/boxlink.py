@@ -75,7 +75,7 @@ PLAY_LINK = "play.link"
 # What ANVE finds on YouTube (the ANVE Box cloud's D313), played by the speaker (tube.py): a command of its
 # own, offered where the speaker has a browser for it ([skills] youtube).
 MUSIC = "music"
-MUSIC_DOES = ("play", "add", "pause", "resume", "stop", "next", "previous", "another", "seek", "repeat", "sleep")
+MUSIC_DOES = ("play", "add", "pause", "resume", "stop", "next", "previous", "another", "seek", "repeat", "speed", "sleep")
 VIDEO_ID = re.compile(r"^[\w-]{6,20}$")
 PLAY_STOPPED_WHY = ("paused", "ended", "stopped", "failed")
 ACTIVITIES = ("idle", "listening", "speaking", "recording", "playing")
