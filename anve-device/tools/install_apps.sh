@@ -26,7 +26,7 @@ sudo cp "$SITE"/_cffi_backend*.so "$NEW/lib/" 2>/dev/null || true
 sudo cp -r "$HERE/anvebox_agent" "$NEW/"
 sudo find "$NEW" -name __pycache__ -type d -prune -exec rm -rf {} +
 sudo chown -R root:root "$NEW"; sudo chmod -R a+rX,go-w "$NEW"
-sudo env PYTHONPATH="$NEW/lib:$NEW" /usr/bin/python3 -c "import anvebox_agent.cloud.apps" || { sudo rm -rf "$NEW"; echo "it doesn't start here; nothing was changed"; exit 1; }
+(cd / && sudo env PYTHONPATH="$NEW/lib:$NEW" PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 -c "import anvebox_agent.cloud.apps") || { sudo rm -rf "$NEW"; echo "it doesn't start here; nothing was changed"; exit 1; }
 sudo systemctl stop anve-apps.service 2>/dev/null || true
 sudo rm -rf "$PLACE"; sudo mv "$NEW" "$PLACE"
 sed "s|@CLOUD@|$CLOUD|" "$HERE/systemd/anve-apps.service" | sudo tee "$UNIT" >/dev/null

@@ -1,0 +1,46 @@
+# The small Linux on this box (ANVE Box docs/box-cloud-agreement.md, part H): a virtual machine for ANVE to work
+# in, started when it's needed. Its own user, with no way to anything else on this box, in the last place of every
+# queue. Installed by tools/install_lab.sh, which fills in @CLOUD@.
+[Unit]
+Description=ANVE Box: the small Linux
+After=NetworkManager.service
+ConditionPathExists=/etc/anvebox/identity.json
+ConditionPathExists=/dev/kvm
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=anve-lab
+Group=anve-lab
+SupplementaryGroups=kvm
+LoadCredential=identity:/etc/anvebox/identity.json
+StateDirectory=anve-lab
+StateDirectoryMode=0700
+RuntimeDirectory=anve-lab
+RuntimeDirectoryMode=0700
+WorkingDirectory=/opt/anve-lab
+Environment=PYTHONUNBUFFERED=1 PYTHONPATH=/opt/anve-lab/lib:/opt/anve-lab PYTHONDONTWRITEBYTECODE=1
+ExecStart=/usr/bin/python3 -m anvebox_agent.cloud.lab --cloud @CLOUD@ --folder /var/lib/anve-lab --image /opt/anve-lab-image --run /run/anve-lab --speaker http://127.0.0.1:8742/api/status
+Restart=always
+RestartSec=5
+TimeoutStopSec=25
+SyslogIdentifier=anve-lab
+# Her voice comes first: this only gets what nobody else wants, and goes first when memory is short.
+CPUWeight=idle
+IOWeight=1
+TasksMax=128
+OOMScoreAdjust=1000
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+DevicePolicy=closed
+DeviceAllow=/dev/kvm rw
+ProtectKernelModules=true
+# No RestrictSUIDSGID: it takes openat2 away, which the machine's own fence (bwrap) needs.
+LockPersonality=true
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+
+[Install]
+WantedBy=multi-user.target

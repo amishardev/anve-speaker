@@ -42,6 +42,8 @@ MEETING_SIGNING_PREFIX = "anvebox-meeting-v1"
 LOG_SIGNING_PREFIX = "anvebox-log-v1"
 # The person's small apps, kept on this box (docs/box-cloud-agreement.md, part G).
 APPS_SIGNING_PREFIX = "anvebox-apps-v1"
+# The small Linux on this box (docs/box-cloud-agreement.md, part H).
+LAB_SIGNING_PREFIX = "anvebox-lab-v1"
 CLAIM_HASH_PREFIX = "anvebox-claim-v1"
 
 
@@ -76,6 +78,11 @@ def log_message(nonce: str, device_id: str) -> bytes:
 def apps_message(nonce: str, device_id: str) -> bytes:
     """What a box signs to open the line its apps are kept over (docs/box-cloud-agreement.md, part G)."""
     return f"{APPS_SIGNING_PREFIX}:{nonce}:{device_id}".encode()
+
+
+def lab_message(nonce: str, device_id: str) -> bytes:
+    """What a box signs to open the line to its small Linux (docs/box-cloud-agreement.md, part H)."""
+    return f"{LAB_SIGNING_PREFIX}:{nonce}:{device_id}".encode()
 
 
 def meeting_message(nonce: str, device_id: str) -> bytes:
@@ -122,6 +129,9 @@ class Identity:
 
     def sign_apps_challenge(self, nonce: str) -> str:
         return b64u(self._private_key().sign(apps_message(nonce, self.device_id)))
+
+    def sign_lab_challenge(self, nonce: str) -> str:
+        return b64u(self._private_key().sign(lab_message(nonce, self.device_id)))
 
     def registration_record(self) -> dict:
         """Everything the cloud needs to know about this box. Public only."""
