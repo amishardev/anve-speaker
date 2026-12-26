@@ -39,6 +39,13 @@ NAMES = {"anve", "anvé", "anvee", "anvey", "anv"}
 BARGE = {"stop", "cancel", "quiet", "enough", "shut up", "be quiet", "never mind",
          "nevermind", "pause"}
 STOP_WORDS = {"stop", "cancel", "quiet", "enough", "pause", "silence", "shut"}
+# The same in Hindi, as this English model writes it once it is told to expect it: 74 of 78 spoken "ruko", "ruk
+# jao", "band karo", "band kar do", "gaana band karo", "bas" and "bas karo" in six voices, and none of 65 other
+# orders over music ("agla lagao", "Kesariya laga do") read as one; nor did any of 89 clips of loud music alone (26 Dec 2026).
+STOP_HINT = "Hey ANVE, ruko. Band karo. Bas karo. Stop the music"
+_STOP_HINDI = re.compile(r"\b(ruko+|roko|rok ?do\w*|ruk ?jao|rook ?ja\w*|band ?(karo?|kar do|ho jao?)|gana ?band? ?karo|bas ?karo?|bos ?karo|chup)\b|^(gana )?bas$")
+# "Stop after twenty minutes", "bees minute baad band kar dena", "band mat karna": not now, or not at all
+_NOT_NOW = {"after", "in", "baad", "bad", "minute", "minutes", "minat", "mat", "dont", "don't", "nahi", "nehi", "until", "tak"}
 VETO = {"annie", "andy", "anna", "anne", "any", "anyway", "navy", "anvay", "andrew",
         "ammy", "amy", "honey"}
 
@@ -345,6 +352,20 @@ def has_stop_word(words: list) -> bool:
     return 0 < len(toks) <= 12 and any(t in STOP_WORDS for t in toks)
 
 
+def stop_in(toks: list) -> str:
+    """The stop order in these few words, said right after "Hey ANVE" while music plays; "" if none."""
+    if _NOT_NOW & set(toks) or len(toks) > 14:
+        return ""
+    hit = [t for t in toks if t in STOP_WORDS or t in ("stopped", "stopping", "stops")]
+    if hit:
+        return hit[0]
+    rest = toks
+    while rest and (rest[0] in GREETING or rest[0] in NAMES or rest[0].startswith("anv")):
+        rest = rest[1:]
+    m = _STOP_HINDI.search(" ".join(rest)) if len(rest) <= 5 else None
+    return m.group(0) if m else ""
+
+
 class Enrolled:
     """The owner's own "Hey ANVE", matched by sound instead of by spelling.
 
@@ -563,10 +584,8 @@ class Spotter:
         speaker listens for by itself right after it was woken over its own music, when
         the music is turned down and muffled and a short order is readable again."""
         tail = pcm16[-self.max_n * 2:]
-        words, _ = self.words(tail, hotwords="Hey ANVE, stop the music", no_repeat=3)
-        toks = [t for t in (_norm(w) for w, _s, _e in words) if t]
-        hit = [t for t in toks if t in STOP_WORDS or t in ("stopped", "stopping", "stops")]
-        return hit[0] if hit and len(toks) <= 14 else ""
+        words, _ = self.words(tail, hotwords=STOP_HINT, no_repeat=3)
+        return stop_in([t for t in (_norm(w) for w, _s, _e in words) if t])
 
     def embed(self, pcm16: bytes) -> np.ndarray:
         """One unit vector per 20 ms of the first 3 s of a clip, from the Whisper encoder.
