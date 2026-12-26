@@ -25,13 +25,20 @@ NOT_NAMES = ["and we should finish the deck today", "what can we do about the bu
 
 
 def main() -> int:
-    from anve_device.wake import name_like, stop_in
+    from anve_device.wake import name_like, stop_after_name, stop_in
     clean = lambda words: ["".join(c for c in w if c.isalpha()) for w in words.split()]  # noqa: E731  as wake._norm does
     wrong = [f"name: {words}" for words in NAMES if not name_like(clean(words))] + [f"(not a name) {words}" for words in NOT_NAMES if name_like(clean(words))]
     bad = wrong + [words for words in STOPS if not stop_in(words.split())] + [f"(not) {words}" for words in OTHERS if stop_in(words.split())]
+    # her name is known by its sound, but misread in front of the order
+    after = ["and we start the music", "and we start the music and we envy", "hey anve start music", "envy started the song", "what can we ruko", "we ruko", "envy band karo", "heavy bas karo", "and we stop", "ruko", "hey anve gaana band karo"]
+    other = [*OTHERS, "hey anve light band karo", "hey anve meeting band karo", "anve kal ki meeting cancel karo", "what can we do about the budget",
+             "start the music again", "hey anve start the song from the beginning", "start another song", "start the meeting",
+             "meeting cancel karo", "and we meeting cancel karo", "stop the timer", "hey anve order cancel karo", "envy fan band karo"]
+    bad += [f"after a misread name: {words}" for words in after if not stop_after_name(words.split())]
+    bad += [f"(not, after a misread name) {words}" for words in other if stop_after_name(words.split())]
     for words in bad:
         print("  WRONG", words)
-    total = len(STOPS) + len(OTHERS) + len(NAMES) + len(NOT_NAMES)
+    total = len(STOPS) + len(OTHERS) + len(NAMES) + len(NOT_NAMES) + len(after) + len(other)
     print(f"{total - len(bad)} of {total} as intended")
     return 1 if bad else 0
 

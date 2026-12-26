@@ -132,6 +132,11 @@ class Device:
             if self.spotter.head.session is not None:
                 log.info("wake word: trained model loaded (limit %.2f, %s)", w["model_limit"],
                          "live" if w["model_live"] else "shadow: it only reports, it wakes nothing")
+        music_model = Path(__file__).resolve().parent.parent / "models" / "wake_head_music.onnx"
+        if music_model.exists():
+            self.spotter.over_head = Head(music_model)
+            if self.spotter.over_head.session is not None:
+                log.info("wake word over music: a trained model of its own (sure at %.2f, or twice at %.2f)", self.spotter.over_limit, self.spotter.over_twice)
         self.last_intent, self.last_intent_t = None, 0.0     # for "thoda aur", "again"
         self.heard_buf = deque(maxlen=150)
         self._stop_task = None
@@ -196,6 +201,7 @@ class Device:
         self._diag_checked, self._diag_until = 0.0, 0.0
         self._over = None                             # somebody speaks over our own music just now (_over_music)
         self.over_said: list = []                     # ...and what they say: (sound, whole?, up to this sample)
+        self.over_best = 0.0                          # how much the earlier pieces of this sentence sounded like her name
         self.stats = {"wakes": 0, "barges": 0, "cut_ins": 0, "waited": 0, "replaced": 0, "spot_ms": deque(maxlen=200)}
         self._look = "idle"
         # the phone app's API on the local network (appapi.py)
@@ -992,10 +998,10 @@ class Device:
         are decoded 1.2, 2.2, 3.3 and 4.5 s after the wake (which also covers "Hey ANVE
         stop the music" said in one breath), and a stop word pauses the music at once."""
         try:
-            for wait in (1.2, 1.0, 1.1, 1.2):
+            for look, wait in enumerate((1.2, 1.0, 1.1, 1.2, 1.2, 1.2, 1.2)):
                 await asyncio.sleep(wait)
-                if not self.media or not (self.media.playing or self.media.ducked):
-                    return
+                if not self.media or not (self.media.playing or self.media.ducked) or (look >= 4 and self.srv["s"] != "idle"):
+                    return                                   # from the fifth look on: only while the cloud isn't there yet
                 pcm = b"".join(self.heard_buf)
                 word = await asyncio.get_running_loop().run_in_executor(
                     self.pool, self.spotter.says_stop, pcm)
@@ -1179,7 +1185,8 @@ class Device:
                 self.over_said = [*self.over_said[-2:], (said, bool(word.get("whole")), self.index)]
                 if self._over is None or self._over.done():
                     self._over = asyncio.create_task(self._over_music())
-            elif word.get("whole") and self.media and self.media.ducked and time.monotonic() - self.wake_t < 4.0:
+            elif word.get("whole") and self.media and self.media.ducked and time.monotonic() - self.wake_t < \
+                    (5.0 if self.srv["s"] != "idle" else 12.0):          # until the cloud hears them itself
                 asyncio.create_task(self._stop_in(said))
             return
         if self.trail.on:
@@ -1222,6 +1229,9 @@ class Device:
             except Exception:                                # noqa: BLE001
                 log.exception("what was said over the music could not be read")
                 continue
+            if not d["wake"] and min(d["model"], self.over_best) >= self.spotter.over_twice:
+                d = {**d, "wake": True, "how": "voice"}      # twice in one sentence
+            self.over_best = 0.0 if whole else max(self.over_best, d["model"])
             if whole and self._diagnosing():
                 self._diag_keep(said, {**d, "vetoed": False}, True)
             if whole or d["wake"]:
@@ -1239,9 +1249,11 @@ class Device:
                 await self._woken(d, at, said[int(d["end_s"] * RATE) * 2:])
 
     async def _stop_in(self, said: bytes):
-        """Her name was known before they had finished: is the rest of the sentence "ruko"? (The usual watch reads
-        the microphone, in which the song was still loud.)"""
-        word = await asyncio.get_running_loop().run_in_executor(self.pool, self.spotter.says_stop, said)
+        """A sentence has ended after her name: is it "ruko"? The song stops here, without the cloud: on 26 Dec 2026
+        the office's network needed eleven seconds until ANVE listened, and the owner's stop waited with it. (The
+        usual watch reads the microphone, in which the song was still loud.)"""
+        named = time.monotonic() - self.wake_t < 3.0           # the sentence in which she was called
+        word = await asyncio.get_running_loop().run_in_executor(self.pool, self.spotter.says_stop, said, named)
         if word and self.media.ducked:
             await self._stop_music_now("after her name, over the music")
 

@@ -19,6 +19,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from anve_device.cutin import STEP, Listener, Sentence  # noqa: E402
 from anve_device.main import Device  # noqa: E402
+from anve_device.wake import Spotter  # noqa: E402
 
 ok = total = 0
 
@@ -66,17 +67,19 @@ def speaker(look=None, whole=None, stop="", takes=0.0):
         pass
 
     def reads(what, found):
+        left = list(found) if isinstance(found, list) else None         # a list: one after the other
+
         def f(pcm):
             time.sleep(takes if what == "look" else 0)
             read.append(what)
-            return {**nothing, **(found or {})}
+            return {**nothing, **((left.pop(0) if left else {}) if left is not None else found or {})}
         return f
 
     d = SimpleNamespace(
         media=Media(), index=16000, heard_buf=deque(maxlen=150), streaming=False, srv={"cloud": 0, "s": "idle"},
-        muted=False, ptt=False, recording=False, meeting=None, over_said=[], _over=None, doubt=0.0, voice_db=None,
+        muted=False, ptt=False, recording=False, meeting=None, over_said=[], over_best=0.0, _over=None, doubt=0.0, voice_db=None,
         pool=ThreadPoolExecutor(1), wake_t=0.0, stats={"wakes": 0}, trail=SimpleNamespace(on=False, note=lambda *a, **k: None),
-        spotter=SimpleNamespace(over_music=reads("whole", whole), named_over_music=reads("look", look), says_stop=lambda pcm: stop),
+        spotter=SimpleNamespace(over_twice=0.6, over_music=reads("whole", whole), named_over_music=reads("look", look), says_stop=lambda pcm, named=False: stop),
         client=SimpleNamespace(send=send, send_audio=send_audio), body=None, ring=None,
         playback=SimpleNamespace(play=lambda pcm: sent.append("sound"), flush=lambda: None, lower=lower),
         cfg={"wake": {"word": "Hey ANVE"}}, turn=SimpleNamespace(start=lambda **k: sent.append(k)), segmenter=SimpleNamespace(reset=lambda: None),
@@ -126,6 +129,34 @@ async def main():
     d, sent, _ = speaker(look={"wake": True, "how": "voice", "model": 0.9}, stop="ruko")
     await says(d, *talk)
     check("... and \"ruko\" at the end of it stops the song", d.media.did == ["down", "pause"], d.media.did)
+
+    d, sent, _ = speaker(look=[{"model": 0.7}, {"model": 0.65}])
+    await says(d, *talk)
+    check("probably her name, twice in one sentence: it is", d.media.did == ["down"] and d.streaming, (d.media.did, sent[:3]))
+    d, sent, _ = speaker(look=[{"model": 0.7}, {"model": 0.1}] * 2, whole=[{"model": 0.2}, {"model": 0.7}])
+    await says(d, *talk)
+    await says(d, (2.4, True))
+    check("... once is not enough, nor is it in two sentences", d.media.did == [] and not sent, (d.media.did, sent[:3]))
+
+    d, sent, read = speaker(stop="ruko")
+    d.media.ducked, d.streaming, d.wake_t = "tube", True, time.monotonic() - 9
+    await says(d, *talk)
+    check("called, and the cloud is not there yet: \"ruko\" stops the song as soon as the sentence ends", d.media.did == ["pause"] and not read, (d.media.did, read))
+    d, sent, _ = speaker(stop="ruko")
+    d.media.ducked, d.streaming, d.wake_t, d.srv = "tube", True, time.monotonic() - 9, {"cloud": 1, "s": "listening"}
+    await says(d, *talk)
+    check("... and when it listens, what they say is for the cloud", d.media.did == [] and not sent, (d.media.did, sent))
+
+    s = Spotter(model="tiny.en")
+    s.embed = lambda pcm: np.zeros((60, 384))
+    for name, said, sure, want in (("her name by its sound, and a stop order read after it", "we ruko", 0.4, ("ruko", True)),
+                                   ("a stop order in talk that sounds nothing like her name", "arre ruko", 0.02, ("", False)),
+                                   ("her name by its sound alone", "you can see", 0.99, ("", True)),
+                                   ("nothing of either", "you can see", 0.4, ("", False))):
+        s.over_head = SimpleNamespace(session=1, score=lambda e, sure=sure: sure)
+        s.words = lambda pcm, **k: ([(w, 0.0, 0.0) for w in said.split()], 0.5)
+        got = s.over_music(b"\1\0" * 24000)
+        check(f"reading it: {name}", (got["stop"], got["wake"]) == want, got)
 
     d, sent, _ = speaker(whole={"wake": True, "end_s": 0.5, "text": "hey anve ye gaana skip"})
     await says(d, *talk)

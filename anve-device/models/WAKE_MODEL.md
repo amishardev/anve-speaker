@@ -31,3 +31,28 @@ No openWakeWord or microWakeWord model or data is in it.
 Not measured: real people other than the owner; the phrase over music (the model was not
 trained on clips with music under the voice, and is not used on the music path).
 Laptop and Pi give the same encoder vectors (cosine 0.999 per frame).
+
+# wake_head_music.onnx: the same phrase over the speaker's own music (26 Dec 2026)
+
+The model above never heard music under a voice. Over a song it knew hardly any real call: the owner
+called again and again on 26 Dec 2026 and it scored 0.00 each time. This one has the same shape and reads the
+same encoder vectors, but learnt from what the recogniser is really given over music: the sentence as
+the listener hands it over (`cutin.Listener.words`), with most of the song taken out and the rest still
+underneath. It is used only there (`Spotter.named_over_music`), once somebody near is known to speak.
+
+It learnt from made-up sound only, no recordings of people or rooms: 28 voices saying the phrase, with and
+without an order, and other sentences and near-misses (Google Chirp 3 HD, hi-IN and en-IN); 14 pieces of
+music (Google Lyria), most with a sung-like voice in them; rooms, clocks that wander and a microphone at its
+limit, made up by calculation; and the listener itself. 160 minutes, 7,911 pieces.
+
+| Check | The model above | This one (0.98, or 0.93 twice in a sentence) |
+|---|---|---|
+| Voices and songs it never had: calls known | 83 of 142 (at 0.5) | 169 of 180 (a second run, on which the limits were chosen; 133 of 142 on the first) |
+| ... other sentences taken for a call | 2 of 207 | 6 of 206, four of them "Hey Andy" |
+| The owner's calls of November over real songs, on the Pi, one piece each at 0.9: voice 8 dB above the song | 16 of 24 | 23 of 24 |
+| ... 2 dB above it | 12 of 24 | 18 of 24 |
+| ... 4 dB below it | 5 of 24 | 19 of 24 |
+| 89 pieces of real songs alone, at 0.98 | 0 | 1 |
+| 33 things said beside the box in the office, at 0.9 | 0 | 0 |
+
+Not measured: real people other than the owner; calls of the owner over a song in the room (their next try).

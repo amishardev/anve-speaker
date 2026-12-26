@@ -49,6 +49,15 @@ _STOP_TALK = set("ruko rukoo roko rok ruk rook jao jal ja band bandh karo kar ka
                  "baskaro boskaro chup zara the this it one music song isko ise ye yeh please yaar bhai na ab abhi video youtube".split())
 # "Stop after twenty minutes", "bees minute baad band kar dena", "band mat karna": not now, or not at all
 _NOT_NOW = {"after", "in", "baad", "bad", "minute", "minutes", "minat", "mat", "dont", "don't", "nahi", "nehi", "until", "tak"}
+# ...and something else than the music: "meeting cancel karo", "light band karo", "stop the timer"
+_OTHER_THING = {"meeting", "meetings", "light", "lights", "fan", "reminder", "reminders", "alarm", "timer", "call", "ac", "tv", "order",
+                "booking", "ticket", "recording", "agent"}
+# "Cancel" and the like stop the music only when nothing else is said
+_ALONE = {"cancel", "quiet", "enough", "silence", "shut", "up", "be", "that", "thats", "now", "off", "playing", "ok", "okay"}
+# "Stop the music", said over a song, was read as "start the music" both times the owner said it (26 Dec 2026): nobody
+# asks for that while it plays. Again, or from the beginning, is another matter.
+_START = re.compile(r"\bstart(ed|ing|s)? (the |this |that )?(music|song|gan[ae]|gaana|video)\b")
+_ANEW = {"again", "beginning", "start-over", "over", "from", "another", "new", "next", "other", "phir", "phirse", "shuru"}
 VETO = {"annie", "andy", "anna", "anne", "any", "anyway", "navy", "anvay", "andrew",
         "ammy", "amy", "honey"}
 
@@ -357,16 +366,28 @@ def has_stop_word(words: list) -> bool:
 
 def stop_in(toks: list) -> str:
     """The stop order in these few words, said right after "Hey ANVE" while music plays; "" if none."""
-    if _NOT_NOW & set(toks) or len(toks) > 14:
+    if (_NOT_NOW | _OTHER_THING) & set(toks) or len(toks) > 14:
         return ""
-    hit = [t for t in toks if t in STOP_WORDS or t in ("stopped", "stopping", "stops")]
-    if hit:
-        return hit[0]
     rest = toks
     while rest and (rest[0] in GREETING or rest[0] in NAMES or rest[0].startswith("anv")):
         rest = rest[1:]
+    hit = [t for t in toks if t in STOP_WORDS or t in ("stopped", "stopping", "stops")]
+    if hit and (hit[0].startswith(("stop", "pause")) or set(rest) <= _STOP_TALK | _ALONE):
+        return hit[0]
+    if _START.search(" ".join(rest)) and not _ANEW & set(rest):
+        return "stop, read as start"
     m = _STOP_HINDI.search(" ".join(rest)) if len(rest) <= 5 and set(rest) <= _STOP_TALK else None
     return m.group(0) if m else ""
+
+
+def stop_after_name(toks: list) -> str:
+    """The same when her name is known by its sound, and may be misread in front of the order: "what can we ruko"."""
+    stop, other = stop_in(toks), (_NOT_NOW | _OTHER_THING) & set(toks)
+    for i in range(1, len(toks)):
+        if stop or other or len("".join(toks[:i])) > 9:
+            break
+        stop = stop_in(toks[i:])
+    return stop
 
 
 # "Hey ANVE" as this model writes it when it is said over a song: "And we", "What can we stop?", "It's an with
@@ -536,9 +557,10 @@ class Spotter:
         # the trained wake model and what it may do (set by main from the config):
         # head_live False = "shadow": its score is only reported, it wakes nothing
         self.head, self.head_limit, self.head_live = None, 0.9, False
-        # ...and over the speaker's own music, once somebody near is known to speak: of 33 things said beside the
-        # box in the owner's office none came to 0.3 (26 Dec 2026)
-        self.over_limit = 0.5
+        # ...and over the speaker's own music, once somebody near is known to speak: a net that has learnt her name
+        # with a song underneath, as the listener hands it over (models/WAKE_MODEL.md). Sure at once at over_limit;
+        # over_twice is enough when an earlier piece of the same sentence came to it too (main._over_music).
+        self.over_head, self.over_limit, self.over_twice = None, 0.98, 0.93
         # the owner's recorded "stop": stops the music at once, without a wake and
         # without the cloud (tools/wake_enroll.py --stop). None or empty = off. The
         # owner says "ANVE ... stop" with a pause, so the two words arrive as two clips
@@ -600,19 +622,20 @@ class Spotter:
         conf = float(np.exp(np.mean([s.avg_logprob for s in segs]))) if segs else 0.0
         return words, conf
 
-    def says_stop(self, pcm16: bytes) -> str:
-        """The stop word heard in the LAST 3 s of this sound ('' if none): what the
+    def says_stop(self, pcm16: bytes, named: bool = False) -> str:
+        """The stop word heard in the LAST 3 s of this sound ('' if none; `named`: her name is in it too): what the
         speaker listens for by itself right after it was woken over its own music, when
         the music is turned down and muffled and a short order is readable again."""
         tail = pcm16[-self.max_n * 2:]
         words, _ = self.words(tail, hotwords=STOP_HINT, no_repeat=3)
-        return stop_in([t for t in (_norm(w) for w, _s, _e in words) if t])
+        return (stop_after_name if named else stop_in)([t for t in (_norm(w) for w, _s, _e in words) if t])
 
     def named_over_music(self, pcm16: bytes) -> dict:
         """The quick look while they are still speaking (0.1 to 0.2 s): her name, by its sound alone."""
         t0 = time.monotonic()
-        able = self.head is not None and self.head.session is not None and len(pcm16) >= 22400
-        sure = self.head.score(self.embed(pcm16)) if able else 0.0
+        head = self.over_head if self.over_head is not None and self.over_head.session is not None else self.head
+        able = head is not None and head.session is not None and len(pcm16) >= 22400
+        sure = head.score(self.embed(pcm16)) if able else 0.0
         return {"wake": sure >= self.over_limit, "end_s": 0.0, "how": "voice", "stop": "", "text": "", "score": round(sure, 3),
                 "model": round(sure, 3), "ms": int((time.monotonic() - t0) * 1000)}
 
@@ -626,8 +649,8 @@ class Spotter:
         words, conf = self.words(pcm16, hotwords=STOP_HINT, no_repeat=3)
         toks = [t for t in (_norm(w) for w, _s, _e in words) if t]
         end, how = find_wake(words) or find_wake_anywhere(words), "words"
-        stop = stop_in(toks)
-        if end is None and model >= (0.15 if stop else self.over_limit):         # the two together say enough
+        stop = stop_in(toks) if end is not None else stop_after_name(toks)
+        if end is None and model >= (0.3 if stop else self.over_limit):          # the two together say enough
             end, how = 0.0, "voice"
         if end is None and name_like(toks):
             end, how = 0.0, "nearly"                         # where it ends isn't known: all of it goes to the cloud
