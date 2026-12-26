@@ -152,6 +152,10 @@ async def main():
     for name, said, sure, want in (("her name by its sound, and a stop order read after it", "we ruko", 0.4, ("ruko", True)),
                                    ("a stop order in talk that sounds nothing like her name", "arre ruko", 0.02, ("", False)),
                                    ("her name by its sound alone", "you can see", 0.99, ("", True)),
+                                   ("nearly her name by its sound, and read like it", "and we make a total saggy", 0.85, ("", True)),
+                                   ("read like her name, but nothing like it by its sound", "and we should finish the deck today", 0.1, ("", False)),
+                                   ("her name at the end of the sentence", "its a granabangar though envy", 0.02, ("", True)),
+                                   ("an order, and her name at the end", "music band karo anvi", 0.02, ("band karo", True)),
                                    ("nothing of either", "you can see", 0.4, ("", False))):
         s.over_head = SimpleNamespace(session=1, score=lambda e, sure=sure: sure)
         s.words = lambda pcm, **k: ([(w, 0.0, 0.0) for w in said.split()], 0.5)

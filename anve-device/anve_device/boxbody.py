@@ -81,10 +81,15 @@ class BoxBody:
             tube = getattr(getattr(d, "media", None), "tube", None)
             music = {"music": tube.told() if tube.now else self._music} if tube else {}
             self.link.send({"type": "report", "activity": activity, "volume": said[1], "muted": said[2], **music})
-        if self._tools_for != said[1]:
-            self._tools_for = said[1]
+        media = getattr(d, "media", None)
+        limit = round(media.music_max * 100) if media and getattr(media, "music_max", 0) else 0
+        if self._tools_for != (said[1], limit):
+            self._tools_for = (said[1], limit)
             self.link.send({"type": "tools", "tools": self.tools(), "answers": {
-                "set_volume": "The volume is now {level}.", "set_light_colour": "The light is now {colour}."}})
+                "set_volume": "The volume is now {level}." + (
+                    f" Songs follow it only up to {limit}: louder, and the microphone would no longer hear who calls. If they want "
+                    "a song louder than that, tell them so in a few words, and that songs can be louder the further the microphone "
+                    "stands from the speaker." if limit else ""), "set_light_colour": "The light is now {colour}."}})
 
     def tools(self) -> list:
         tools = [{

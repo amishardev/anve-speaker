@@ -371,6 +371,8 @@ def stop_in(toks: list) -> str:
     rest = toks
     while rest and (rest[0] in GREETING or rest[0] in NAMES or rest[0].startswith("anv")):
         rest = rest[1:]
+    while rest and rest[-1] in _NAME_READ:                 # "gaana band karo, Anvi"
+        rest = rest[:-1]
     hit = [t for t in toks if t in STOP_WORDS or t in ("stopped", "stopping", "stops")]
     if hit and (hit[0].startswith(("stop", "pause")) or set(rest) <= _STOP_TALK | _ALONE):
         return hit[0]
@@ -397,6 +399,11 @@ _NAME_LIKE = re.compile(r"^.{0,9}?(an[dn]?[wvb][eiay]|en[dn]?[wv][eiy]|a[mn]y?wa
 
 
 _ORDER_LIKE = re.compile(r"skip|next|stop|volume|loud|gan[aeiu]|song|music|agla|agli|pause|play|karo|laga|baja|band|ruko|aage|peech")
+
+
+# Her name as this model writes it at the end of a sentence: "gaana band kar do, Anvi" came out as "its a granabangar
+# though envy", and "stop the music, Hey ANVE" as "and we start the music and we envy" (the owner, 26 and 27 Dec 2026).
+_NAME_READ = {"envy", "envi", "anvi", "anvy", "anvie", "envie", "unvi", "unvy"} | NAMES
 
 
 def name_like(toks: list) -> bool:
@@ -560,7 +567,7 @@ class Spotter:
         # ...and over the speaker's own music, once somebody near is known to speak: a net that has learnt her name
         # with a song underneath, as the listener hands it over (models/WAKE_MODEL.md). Sure at once at over_limit;
         # over_twice is enough when an earlier piece of the same sentence came to it too (main._over_music).
-        self.over_head, self.over_limit, self.over_twice = None, 0.98, 0.93
+        self.over_head, self.over_limit, self.over_twice = None, 0.97, 0.85
         # the owner's recorded "stop": stops the music at once, without a wake and
         # without the cloud (tools/wake_enroll.py --stop). None or empty = off. The
         # owner says "ANVE ... stop" with a pause, so the two words arrive as two clips
@@ -652,7 +659,8 @@ class Spotter:
         stop = stop_in(toks) if end is not None else stop_after_name(toks)
         if end is None and model >= (0.3 if stop else self.over_limit):          # the two together say enough
             end, how = 0.0, "voice"
-        if end is None and name_like(toks):
+        # "And we make a total saggy": the owner's "Hey ANVE, thoda sa aage...", 0.85 like her name (27 Dec 2026)
+        if end is None and (name_like(toks) or _NAME_READ & set(toks) or (model >= 0.5 and _NAME_LIKE.match("".join(toks[:5])))):
             end, how = 0.0, "nearly"                         # where it ends isn't known: all of it goes to the cloud
         return {"wake": end is not None, "end_s": end or 0.0, "how": how, "stop": stop if end is not None else "",
                 "text": " ".join(toks), "score": round(conf, 3), "model": model, "ms": int((time.monotonic() - t0) * 1000)}

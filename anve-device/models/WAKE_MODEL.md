@@ -45,10 +45,10 @@ without an order, and other sentences and near-misses (Google Chirp 3 HD, hi-IN 
 music (Google Lyria), most with a sung-like voice in them; rooms, clocks that wander and a microphone at its
 limit, made up by calculation; and the listener itself. 160 minutes, 7,911 pieces.
 
-| Check | The model above | This one (0.98, or 0.93 twice in a sentence) |
+| Check | The model above | This one (0.97, or 0.85 twice in a sentence) |
 |---|---|---|
-| Voices and songs it never had: calls known | 83 of 142 (at 0.5) | 169 of 180 (a second run, on which the limits were chosen; 133 of 142 on the first) |
-| ... other sentences taken for a call | 2 of 207 | 6 of 206, four of them "Hey Andy" |
+| Voices and songs it never had: calls known | 83 of 142 (at 0.5) | 170 of 180 (a second run, on which the limits were chosen; 133 of 142 on the first) |
+| ... other sentences taken for a call | 2 of 207 | 8 of 206, four of them "Hey Andy" |
 | The owner's calls of November over real songs, on the Pi, one piece each at 0.9: voice 8 dB above the song | 16 of 24 | 23 of 24 |
 | ... 2 dB above it | 12 of 24 | 18 of 24 |
 | ... 4 dB below it | 5 of 24 | 19 of 24 |
@@ -72,4 +72,8 @@ been let 13 dB louder than its limit since the afternoon: none of six pieces of 
 call (0.01 each). The limit (`[skills] music_max`) is back; for louder songs the microphone has to stand
 further from the loudspeaker.
 
-Not measured: real people other than the owner; the owner's calls over a song at the limit (their next try).
+**The owner at home, 27 Dec 2026, songs at the limit, the microphone still beside the loudspeaker:** calls that
+began with her name scored 0.98 to 0.99 at the first look and opened a talk (four times); one scored 0.85 and
+was missed at the limits of that hour (0.98, or 0.93 twice). Sentences with her name at the end, "gaana band kar
+do, Anvi", score 0.01 to 0.02: this model knows it only at the beginning. The recogniser writes it "envy" there,
+which counts since (`wake._NAME_READ`).

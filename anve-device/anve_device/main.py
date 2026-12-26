@@ -14,9 +14,11 @@ import asyncio
 import base64
 import json
 import logging
+import math
 import os
 import re
 import signal
+import statistics
 import subprocess
 import threading
 import time
@@ -174,6 +176,10 @@ class Device:
             from .tube import Tube
             self.media.browser.not_mine = self.tube_page.split("://", 1)[-1]
             self.media.tube = Tube(self.media.browser, self.tube_page, on_change=self.body.music_changed)
+        self.song_t = 0.0                             # a song was in the room's sound up to here
+        self.nears: list = []                         # how loud the speaker is at the microphone here (_song_limit)
+        if self.media and self.media.music_max:
+            self.media.music_max = self._kept_limit(self.media.music_max)
         self.fillers = skills.Fillers() if cfg["thinking"]["mode"] == "voice" else None
         self.heard = ""                               # this request, as ANVE reports it
         self.offers = nlu.OfferWatch()                # does the next request answer ANVE's offer to play?
@@ -1369,9 +1375,12 @@ class Device:
         Twice running: her voice, and only hers, comes down by what is too much. It comes back half a decibel
         an answer once there is room (the volume was turned down, the microphone moved away)."""
         try:
-            db, top = float(word["db"]), float(word["top"])
+            db, top, lasted = float(word["db"]), float(word["top"]), float(word.get("s") or 0)
         except (KeyError, TypeError, ValueError):
             return
+        if time.monotonic() - self.song_t < lasted + 1.5:
+            return                                             # a song was in it: that says nothing about her voice
+        self._song_limit(db, top)
         loud, was, before = top >= self.TOP or db > self.LOUD, self.too_loud, self.voice_db
         self.too_loud = loud
         if loud and was:
@@ -1384,6 +1393,42 @@ class Device:
                  db, top * 100, abs(self.voice_db - before), "softer" if self.voice_db < before else "louder", -self.voice_db)
         try:
             (state_dir() / self.LEVEL_FILE).write_text(json.dumps({"db": round(self.voice_db, 1)}))
+        except OSError:
+            pass                                               # kept for this run only
+
+    # ---------- songs, as loud as this place allows ----------
+
+    LIMIT_FILE = "music-limit.json"
+    SONG_AT = -21.0                                            # so loud a song may arrive at the microphone (dBFS)
+    LEAST, MOST = 0.20, 0.70                                   # ...and never quieter or louder than the speaker at this volume
+
+    def _kept_limit(self, usual: float) -> float:
+        try:
+            return float(min(self.MOST, max(self.LEAST, json.loads((state_dir() / self.LIMIT_FILE).read_text())["limit"])))
+        except (OSError, ValueError, KeyError, TypeError):
+            return usual
+
+    def _song_limit(self, db: float, top: float):
+        """How loud songs may be here, from how loud she arrived in her last answers. A voice that calls over a song
+        is known while the song isn't more than about 12 dB louder at the microphone (models/WAKE_MODEL.md), and that
+        hangs on where the microphone stands: 30 % of the volume was right in the owner's office and at their home
+        with it beside the loudspeaker (26 and 27 Dec 2026); a metre away it may be half as much again."""
+        volume = float(self.cfg["audio"]["speaker_volume"])
+        if not self.media or not self.media.music_max or volume < 0.05:
+            return
+        # what the whole volume would bring to the microphone; at its limit it hides how much louder she was
+        self.nears = [*self.nears[-4:], db + min(4.0, 12 * top) - self.voice_db - 60 * math.log10(volume)]
+        if len(self.nears) < 2:
+            return
+        limit = round(min(self.MOST, max(self.LEAST, 10 ** ((self.SONG_AT + 2 - statistics.median(self.nears)) / 60))), 3)
+        if abs(limit - self.media.music_max) < 0.01:
+            return
+        log.info("songs may be as loud here as the speaker at %.0f %% (until now %.0f %%)", limit * 100, self.media.music_max * 100)
+        self.media.music_max = limit
+        self.media.set_speaker(volume)
+        self.body.report()                                     # what she may say about it has changed (set_volume)
+        try:
+            (state_dir() / self.LIMIT_FILE).write_text(json.dumps({"limit": limit}))
         except OSError:
             pass                                               # kept for this run only
 
@@ -1735,6 +1780,8 @@ class Device:
     async def ticker(self):
         while True:
             await asyncio.sleep(0.2)
+            if self.media and self.media.playing:
+                self.song_t = time.monotonic()
             # a wake the server never answered (no `state listening` within 8 s): stop
             # streaming rather than keep uploading the room. 8, not 3: on a network that loses
             # calls the line may need its third or fourth one (anvebox_agent/cloud/dial.py)

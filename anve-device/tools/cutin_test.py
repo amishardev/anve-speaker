@@ -447,11 +447,12 @@ async def test_speaker_side():
     print("her voice, never louder than the microphone can take")
     import tempfile
     os.environ["ANVE_STATE_DIR"] = tempfile.mkdtemp()
-    for name in ("_kept_level", "_soft", "_her_level"):
+    for name in ("_kept_level", "_soft", "_her_level", "_song_limit", "_kept_limit"):
         setattr(d, name, getattr(Device, name).__get__(d))
-    for name in ("LEVEL_FILE", "TOP", "LOUD", "FINE", "AIM", "SOFTEST"):
+    for name in ("LEVEL_FILE", "TOP", "LOUD", "FINE", "AIM", "SOFTEST", "LIMIT_FILE", "SONG_AT", "LEAST", "MOST"):
         setattr(d, name, getattr(Device, name))
-    d.voice_db, d.too_loud = d._kept_level(), False
+    d.voice_db, d.too_loud, d.song_t, d.nears = d._kept_level(), False, 0.0, []
+    usual_media, d.media = getattr(d, "media", None), None
     loud, fine, quiet = {"do": "level", "db": -10.0, "top": 0.05, "s": 9.0}, {"do": "level", "db": -18.0, "top": 0.002}, {"do": "level", "db": -25.0, "top": 0.0}
     tone_ = (np.ones(100) * 10000).astype("<i2").tobytes()
     check("nothing is known yet: her voice is as the volume says", d.voice_db == 0.0 and d._soft(tone_) == tone_)
@@ -476,7 +477,33 @@ async def test_speaker_side():
     check("room again (the volume was turned down): she comes back, half a decibel an answer", d.voice_db == -14.0, str(d.voice_db))
     await d.on_cut_in({"do": "level"})
     check("a line without numbers changes nothing", d.voice_db == -14.0)
-    d.voice_db = 0.0
+    d.song_t = time.monotonic() - 3
+    for _ in range(3):
+        await d.on_cut_in({**loud, "s": 40.0})
+    check("a loud song says nothing about her voice", d.voice_db == -14.0 and not d.nears, str(d.voice_db))
+
+    print("songs, as loud as the place allows")
+    set_to, told_again = [], []
+    d.media = types.SimpleNamespace(music_max=0.30, playing=False, ducked=False, set_speaker=set_to.append)
+    d.body, d.cfg = types.SimpleNamespace(report=lambda: told_again.append(1)), {**getattr(d, "cfg", {}), "audio": {"speaker_volume": 0.85}}
+    d.song_t, d.voice_db, d.nears = 0.0, -15.0, []
+    office = {"do": "level", "db": -9.0, "top": 0.18, "s": 4.0}
+    await d.on_cut_in(office)
+    check("one answer is not enough to go by", d.media.music_max == 0.30 and not set_to)
+    await d.on_cut_in(office)
+    check("beside the loudspeaker, as in the office: about 30 %", 0.27 < d.media.music_max < 0.31, d.media.music_max)
+    for _ in range(4):
+        await d.on_cut_in({"do": "level", "db": -21.0, "top": 0.0, "s": 4.0})
+    check("the microphone a metre away: songs may be half as much again", 0.45 < d.media.music_max < 0.56, d.media.music_max)
+    check("... at once, and she is told what she may say", set_to[-1] == 0.85 and len(told_again) == len(set_to) and told_again)
+    check("... and it is kept across a restart", d._kept_limit(0.3) == d.media.music_max)
+    for _ in range(5):
+        await d.on_cut_in({"do": "level", "db": -2.0, "top": 0.6, "s": 4.0})
+    check("right beside it: about a fifth, and never less", 0.20 <= d.media.music_max < 0.23, d.media.music_max)
+    d.media.music_max = 0.0
+    await d.on_cut_in(office)
+    check("no limit wanted: none is set", d.media.music_max == 0.0)
+    d.media, d.voice_db = usual_media, 0.0
 
     print("...with a cloud that helps to make sure (ANVE Box D280)")
     told, kept = [], [b"\x05\x00" * 2400]
