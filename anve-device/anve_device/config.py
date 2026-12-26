@@ -93,7 +93,9 @@ DEFAULTS = {
     # music_max: music never plays louder than the speaker at this volume (0 = no limit).
     # Above about 0.30 this loudspeaker overloads the microphone and "Hey ANVE" cannot be
     # heard over the song (see skills.Media). Raise it only with the speaker further away.
-    "skills": {"enabled": True, "duck": 0.3, "muffle": True, "announce": True, "music_max": 0.30},
+    # youtube: with the ANVE Box cloud, ANVE herself works out what to play and this speaker plays it
+    # in its own browser (tube.py). false where there is no desktop for that browser, or no YouTube.
+    "skills": {"enabled": True, "duck": 0.3, "muffle": True, "announce": True, "music_max": 0.30, "youtube": True},
     # taking turns (turn.py): after the chime you have start_s to begin; the request
     # ends pause_s after your last word
     "listen": {"start_s": 4.0, "pause_s": 1.4},
@@ -105,6 +107,16 @@ DEFAULTS = {
             "panel_port": 8739,          # browser control page on 127.0.0.1 only (panel.py); 0 = off
             "token_file": "/etc/anve-device/app-token"},
 }
+
+
+def player_page(cfg: dict) -> str:
+    """The page of the ANVE Box cloud that plays what ANVE finds on YouTube (tube.py), or "" where this
+    speaker doesn't play it: [skills] youtube = false, or no protocol 2 with that cloud."""
+    s, b = cfg["skills"], cfg["boxlink"]
+    if not (s["enabled"] and s.get("youtube", True) and b.get("speaker_socket")
+            and (cfg.get("voice") or {}).get("backend") == "anve-box"):
+        return ""
+    return b["cloud"].rstrip("/") + "/player?box=1"
 
 
 def load(path: str | None = None) -> dict:

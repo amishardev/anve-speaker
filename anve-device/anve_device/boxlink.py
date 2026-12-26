@@ -35,6 +35,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import signal
 import socket
 import sys
@@ -71,6 +72,11 @@ GENERIC = ("listen", "play", "stop", "record")
 # speaker as its own music; it says where it stopped (play.stopped). Not a command of its
 # own: named in the hello so the cloud knows this box can.
 PLAY_LINK = "play.link"
+# What ANVE finds on YouTube (the ANVE Box cloud's D313), played by the speaker (tube.py): a command of its
+# own, offered where the speaker has a browser for it ([skills] youtube).
+MUSIC = "music"
+MUSIC_DOES = ("play", "add", "pause", "resume", "stop", "next", "previous", "another", "seek", "repeat", "sleep")
+VIDEO_ID = re.compile(r"^[\w-]{6,20}$")
 PLAY_STOPPED_WHY = ("paused", "ended", "stopped", "failed")
 ACTIVITIES = ("idle", "listening", "speaking", "recording", "playing")
 SOUNDS = ("chime", "notice", "mark", "error")
@@ -245,7 +251,7 @@ class BoxAgent:
             return True, None
         if name == "light.identify":
             return self._show_overlay("identify", IDENTIFY_SECONDS)
-        if name in GENERIC:
+        if name in (*GENERIC, MUSIC):
             handler = self.handlers.get(name)
             return handler(dict(args)) if handler else (False, "unknown_command")
         if name in ("light.show", "light"):   # "light" is protocol 2's name for it
@@ -261,15 +267,16 @@ class BoxAgent:
 
     # ---------- protocol 2: the speaker, through the local socket ----------
 
-    def attach_speaker(self, port: SpeakerPort):
+    def attach_speaker(self, port: SpeakerPort, music: bool = False):
         """From now on the box takes the generic commands, and its hello says protocol 2."""
         self.speaker = port
         port.on_message, port.on_change = self.from_speaker, self._speaker_changed
-        self.handlers = {name: (lambda args, name=name: self._command(name, args)) for name in GENERIC}
+        self.handlers = {name: (lambda args, name=name: self._command(name, args))
+                         for name in (*GENERIC, *([MUSIC] if music else []))}
 
     @property
     def generic_commands(self) -> list:
-        given = [n for n in self.handlers if n in GENERIC]
+        given = [n for n in self.handlers if n in (*GENERIC, MUSIC)]
         return ["light", *sorted(given + ([PLAY_LINK] if "play" in given else []))]
 
     def _command(self, name: str, args: dict) -> tuple:
@@ -287,6 +294,8 @@ class BoxAgent:
             return False, "busy"                       # an episode waits for a talk or a meeting
         if name == "record" and args.get("action") == "start" and activity == "recording":
             return False, "busy"
+        if name == MUSIC and activity == "recording":
+            return False, "busy"
         if not self.speaker.send({"type": "command", "name": name, "args": args}):
             return False, "busy"
         if name == "listen" and args.get("light") and self.state in OVERLAY_STATES:
@@ -294,7 +303,7 @@ class BoxAgent:
         log.info("passed to the speaker: %s", name)
         return True, None
 
-    def report(self, *, activity=None, volume=None, muted=None):
+    def report(self, *, activity=None, volume=None, muted=None, music=False):
         """What the speaker is doing (protocol 2's `state`). Odd values are left out."""
         changed = False
         if activity in ACTIVITIES and self.doing.get("activity") != activity:
@@ -305,6 +314,8 @@ class BoxAgent:
                 self.doing["volume"], changed = volume, True
         if isinstance(muted, bool) and self.doing.get("muted") != muted:
             self.doing["muted"], changed = muted, True
+        if (music is None or isinstance(music, dict)) and self.doing.get("music", False) != music:
+            self.doing["music"], changed = music, True     # what plays from YouTube, or None
         if changed:
             self._tell("status", {})
 
@@ -354,7 +365,8 @@ class BoxAgent:
     def from_speaker(self, message: dict):
         kind = message.get("type")
         if kind == "report":
-            self.report(activity=message.get("activity"), volume=message.get("volume"), muted=message.get("muted"))
+            self.report(activity=message.get("activity"), volume=message.get("volume"), muted=message.get("muted"),
+                        music=message.get("music", False))
         elif kind == "event" and message.get("name") == "button.long":
             self.pressed_long()
         elif kind == "event" and message.get("name") == "wake":
@@ -487,11 +499,19 @@ def _bad_args(name: str, args: dict) -> bool:
         return args.get("sound") not in SOUNDS or args.get("channel", "alert") not in CHANNELS
     if name == "stop":
         return args.get("what") not in STOPS
+    if name == MUSIC:
+        return args.get("do") not in MUSIC_DOES or (args["do"] in ("play", "add") and not _good_song(args.get("one"))) or \
+            not all(_good_song(one) for one in args.get("others") or [])
     if name == "record":
         if args.get("action") == "start":
             return not isinstance(args.get("meeting"), str) or not args["meeting"]
         return args.get("action") != "stop"
     return True
+
+
+def _good_song(one) -> bool:
+    return isinstance(one, dict) and isinstance(one.get("id"), str) and VIDEO_ID.match(one["id"]) is not None and \
+        all(isinstance(one.get(key, ""), str) for key in ("title", "by"))
 
 
 def _fits(schema: dict, arguments: dict) -> bool:
@@ -532,13 +552,14 @@ def network_via() -> str:
 
 
 def build(identity: Identity, cloud: str, *, disk: Disk | None = None, agent: BoxAgent | None = None,
-          speaker: SpeakerPort | None = None, **link_args):
+          speaker: SpeakerPort | None = None, music: bool = False, **link_args):
     """Wire the team's link and claim layer to this box. Returns (link, claim, agent, disk).
-    With `speaker`, the box takes protocol 2's commands and passes them to the speaker."""
+    With `speaker`, the box takes protocol 2's commands and passes them to the speaker;
+    `music`: that speaker plays what ANVE finds on YouTube too."""
     disk = disk or Disk()
     agent = agent or BoxAgent()
     if speaker is not None:
-        agent.attach_speaker(speaker)
+        agent.attach_speaker(speaker, music)
     link = WebSocketLink(url=link_url(cloud), identity=identity, software=f"anve-device {ident.VERSION} / agent {AGENT_VERSION}",
                          **link_args)
     claim = CloudClaim(disk=disk, save=disk.save, first_secret=identity.claim_secret.reveal(), link=link)
@@ -566,7 +587,7 @@ async def run(cfg: dict):
     speaker = SpeakerPort(b["speaker_socket"]) if b.get("speaker_socket") else None
     if speaker is not None:
         await speaker.start()
-    link, claim, agent, disk = build(identity, b["cloud"], agent=agent, speaker=speaker)
+    link, claim, agent, disk = build(identity, b["cloud"], agent=agent, speaker=speaker, music=bool(C.player_page(cfg)))
     log.info("box %s: linking to %s (owner on record: %s; protocol %d)", identity.device_id, link.url,
              "yes" if disk.claimed else "no", 2 if speaker else 1)
     netlog.listen(net_notes(STATE_DIR / "talklog"))          # the talk log, on a box the cloud logs (D283)

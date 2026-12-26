@@ -9,12 +9,13 @@ the box link what the speaker is doing:
     play     one of the speaker's own sounds: chime, notice, mark, error; or, with a link,
              a podcast episode ANVE made, played as the speaker's own music (skills.Episode),
              and where it stopped told back (play.stopped) for "podcast continue karo"
+    music    what ANVE found to play, or a change to what plays (tube.py; their D313)
     stop     the talk, the sound, the recording, or all of them
     record   start recording the meeting the cloud made, or stop
     tools    the speaker's own abilities, offered to ANVE in talks through this box:
-             set_volume, set_light_colour (D113: music stays with the phrase list)
+             set_volume, set_light_colour
 
-    report   idle / listening / speaking / recording / playing, the volume, mute
+    report   idle / listening / speaking / recording / playing, the volume, mute, and what plays
     events   a long press (the cloud starts a meeting, D114) and the wake word
 
 When the box link isn't there, nothing here does anything and the speaker works as before.
@@ -47,6 +48,8 @@ class BoxBody:
         self.lumina = lumina_dashboard
         self._said = None
         self._tools_for = None
+        self._music = None                                 # what plays, for the cloud (its `state`)
+        self._music_n = 0                                  # goes up each time that changes
         self._tasks: set = set()
 
     @property
@@ -72,10 +75,12 @@ class BoxBody:
         activity = ACTIVITY.get(getattr(d, "_look", "idle"), "idle")
         if activity == "idle" and d._media_on():
             activity = "playing"
-        said = (activity, self.volume(), bool(d.muted))
+        said = (activity, self.volume(), bool(d.muted), self._music_n)
         if said != self._said:
             self._said = said
-            self.link.send({"type": "report", "activity": activity, "volume": said[1], "muted": said[2]})
+            tube = getattr(getattr(d, "media", None), "tube", None)
+            music = {"music": tube.told() if tube.now else self._music} if tube else {}
+            self.link.send({"type": "report", "activity": activity, "volume": said[1], "muted": said[2], **music})
         if self._tools_for != said[1]:
             self._tools_for = said[1]
             self.link.send({"type": "tools", "tools": self.tools(), "answers": {
@@ -104,6 +109,13 @@ class BoxBody:
     def episode_stopped(self, podcast: str, position: float, why: str):
         """A podcast episode stopped here: where and why, for the cloud (play.stopped)."""
         self.link.send({"type": "event", "name": "play.stopped", "podcast": podcast, "position": position, "why": why})
+        self.dev.look()
+
+    def music_changed(self, now: dict | None, why: str):
+        """What plays has changed (tube.py). When nothing asked for would play, the person hears it."""
+        self._music, self._music_n = now, self._music_n + 1
+        if why == "failed":
+            self.dev.playback.play(tone(SOUNDS["error"]))
         self.dev.look()
 
     def long_press(self) -> bool:
@@ -148,6 +160,8 @@ class BoxBody:
                 await self._play_link(args)
             elif name == "play":
                 self._play(args.get("sound"), args.get("channel", "alert"))
+            elif name == "music":
+                await self._do_music(args)
             elif name == "stop":
                 await self._stop(args.get("what"))
             elif name == "record" and args.get("action") == "start":
@@ -192,6 +206,20 @@ class BoxBody:
         log.info("playing a podcast episode from %.0f s", start)
         d.look()
 
+    async def _do_music(self, order: dict):
+        """ANVE plays something here, or changes what plays, while she says so. The talk ends by itself
+        after that, and the music comes up (main._unduck_when_quiet)."""
+        d = self.dev
+        media = getattr(d, "media", None)
+        if media is None or media.tube is None or d.meeting:
+            log.info("music: not now (%s)", "a meeting" if d.meeting else "no music here")
+            return
+        d.skill_done_for = (getattr(d, "heard", "") or "").strip()     # these words are done with
+        talking = bool(d.srv.get("cloud")) and d.srv["s"] != "idle"
+        if not await media.music(order, quietly=talking) and order.get("do") == "play":
+            self.music_changed({**order["one"], "paused": True, "why": "failed"}, "failed")
+        d.look()
+
     def _play(self, sound, channel: str):
         d = self.dev
         if sound not in SOUNDS:
@@ -209,6 +237,8 @@ class BoxBody:
             d.playback.flush()
             if getattr(d, "media", None) is not None:
                 await d.media.episode.stop("stopped")
+                if d.media.tube:
+                    await d.media.tube.do({"do": "stop"})
         if what in ("record", "all") and d.meeting:
             await d.meeting_stop("for the cloud")
         d.look()

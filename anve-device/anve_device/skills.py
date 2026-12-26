@@ -280,6 +280,7 @@ class Browser:
 
     def __init__(self, port: int = 9223, profile: str | None = None):
         self.port = port
+        self.not_mine = ""                            # part of the address of a page that isn't this one's (tube.py)
         self.profile = profile or str(Path.home() / ".anve-browser")
         self.proc = None
         self.playing = False
@@ -348,7 +349,8 @@ class Browser:
         return False
 
     async def cdp(self, method: str, params: dict | None = None, timeout: float = 15):
-        page = next((t for t in await asyncio.to_thread(self._targets) if t.get("type") == "page"), None)
+        page = next((t for t in await asyncio.to_thread(self._targets) if t.get("type") == "page"
+                     and not (self.not_mine and self.not_mine in t.get("url", ""))), None)
         if not page:
             raise RuntimeError("no browser page")
         async with websockets.connect(page["webSocketDebuggerUrl"], max_size=8 * 1024 * 1024,
@@ -712,6 +714,8 @@ class Media:
     def __init__(self, duck: float = 0.3, muffle: bool = True, music_max: float = 0.0):
         self.browser, self.radio = Browser(), Radio()
         self.episode = Episode()                       # a podcast from the ANVE Box cloud (boxbody.py)
+        self.tube = None                               # what ANVE finds on YouTube (tube.py, set by main): then
+        #                                                this program's own searching and word list are off
         # Music is never played louder than the speaker at `music_max` of its volume
         # (0 = no limit), whatever the speaker volume is set to; ANVE's own voice is not
         # limited. Why: this loudspeaker stands so close to the microphone that above
@@ -736,11 +740,15 @@ class Media:
         gets the limit when it starts."""
         if self.cap < 1.0 and (self.radio.playing or self.browser.playing) and not self.ducked:
             await self._scale(1.0, "radio" if self.radio.playing else "browser")
+        elif self.tube and self.tube.playing and not self.ducked:
+            await self._scale(1.0, "tube")
 
     async def _scale(self, k: float, which: str):
         """Set what is playing to `k` times its own volume (1.0 puts it back)."""
         try:
-            if which == "browser":
+            if which == "tube":
+                await self.tube.level(k * self.cap ** 3, k < 1 and self.muffle, 0.25 if k < 1 else 0.9)
+            elif which == "browser":
                 # the page's volume is a plain gain: the cubic share, cubed
                 await self.browser.js(_DUCK_JS % (round(k * self.cap ** 3, 4),
                                                   "true" if (k < 1 and self.muffle) else "false"))
@@ -755,7 +763,20 @@ class Media:
 
     @property
     def playing(self) -> bool:
-        return self.browser.playing or self.radio.playing or self.episode.playing
+        return self.browser.playing or self.radio.playing or self.episode.playing or \
+            bool(self.tube and self.tube.playing)
+
+    async def music(self, order: dict, quietly: bool = False) -> bool:
+        """What ANVE's cloud asks of the player (tube.py). `quietly`: a talk is on, so a new song
+        begins turned down, under ANVE's words, and comes up when the talk is over."""
+        if order.get("do") == "play":
+            await self.episode.stop("stopped")
+            await self.radio.stop()
+            if self.browser.playing:
+                await self.browser.pause()
+            self.ducked = "tube" if quietly else False
+            await self._scale(self.duck_level if quietly else 1.0, "tube")
+        return await self.tube.do(order)
 
     async def play_episode(self, url: str, start: float, podcast: str, title: str = ""):
         """A podcast from the ANVE Box cloud: other music stops, and it plays within the
@@ -763,6 +784,8 @@ class Media:
         await self.radio.stop()
         if self.browser.playing:
             await self.browser.pause()
+        if self.tube and self.tube.playing:
+            await self.tube.do({"do": "pause"})
         self.ducked = False
         await self.episode.start(url, start, podcast, title, volume=0.6 * self.cap)
 
@@ -770,6 +793,8 @@ class Media:
         """Ask the browser whether something is really playing: the person may have
         started or stopped a video there by hand."""
         b = self.browser
+        if self.tube:
+            await self.tube.check()                    # its page says by itself what plays
         if not await asyncio.to_thread(b._targets):
             was, b.playing = b.playing, False
             b.has_media, b.title, b.url = False, "", ""
@@ -803,6 +828,11 @@ class Media:
         if self.radio.playing:
             return {"source": "radio", "title": self.radio.name, "paused": False,
                     "ducked": bool(self.ducked)}
+        tube = self.tube.told() if self.tube else None
+        if tube:
+            return {"source": "youtube", "title": tube["title"] + (f" by {tube['by']}" if tube.get("by") else ""),
+                    "paused": tube["paused"], "ducked": bool(self.ducked), "position": tube["position"],
+                    "duration": tube.get("length", 0), "art": f"https://i.ytimg.com/vi/{tube['id']}/mqdefault.jpg"}
         b = self.browser
         if not (b.has_media and b.title):
             return None
@@ -816,6 +846,8 @@ class Media:
         await self.radio.stop()
         if self.browser.playing:
             await self.browser.pause()
+        if self.tube and self.tube.playing:
+            await self.tube.do({"do": "pause"})
 
     async def duck(self):
         """Someone is talking to the assistant: turn the music DOWN (not off) while it
@@ -825,7 +857,7 @@ class Media:
             await self.episode.stop("paused")
             return
         if self.playing and not self.ducked:
-            self.ducked = "radio" if self.radio.playing else "browser"
+            self.ducked = "radio" if self.radio.playing else "tube" if self.tube and self.tube.playing else "browser"
             await self._scale(self.duck_level, self.ducked)
 
     async def unduck(self):
@@ -862,11 +894,16 @@ class Media:
                 return ""
             if await self.episode.resume(volume=0.6 * self.cap):
                 return ""                          # a podcast paused here plays on from its place
+            if self.tube and self.tube.paused:
+                await self.tube.do({"do": "resume"})
+                return ""
             if await self.browser.resume():
                 return ""
             return "Nothing is paused."            # never start something nobody asked for
         if do == "next":
             await self.unduck()
+            if self.tube and self.tube.now:
+                return "" if await self.tube.do({"do": "next"}) else "There is no next one to skip to."
             return "" if await self.browser.next() else "There is no next one to skip to."
         if do == "open":
             ok = await self.browser.open(intent["url"])
@@ -879,4 +916,6 @@ class Media:
     async def close(self):
         await self.episode.stop("stopped")
         await self.radio.stop()
+        if self.tube:
+            await self.tube.close()
         await self.browser.close()

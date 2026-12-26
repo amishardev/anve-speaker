@@ -140,6 +140,13 @@ in the logs (the websocket library is kept above DEBUG for that reason).
 
 ### Music, the browser and sounds (done by the speaker itself)
 
+**With the ANVE Box cloud, ANVE plays the songs** (26 Dec 2026, their decision D313): she works out
+what is meant, that cloud finds it on YouTube, and this speaker plays it in YouTube's own player, on
+the cloud's page `/player?box=1`, kept open in the speaker's own browser (`anve_device/tube.py`). In
+such a talk the word list below is off, but for a plain "stop" and "who made you". It needs a desktop
+that Chromium can open a window on (a headless one stops after a minute); `[skills] youtube = false`
+switches it off. Without a browser or YouTube: `tools/tube_test.py`.
+
 ANVE has no tool for playing media on a device, and the platform is not changed. The
 speaker reads what ANVE heard and handles these itself (`anve_device/skills.py`), then
 stops ANVE's own answer. You may hear the start of "I can't play music" first.

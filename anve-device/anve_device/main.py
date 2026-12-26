@@ -67,6 +67,7 @@ class Device:
     def __init__(self, cfg: dict):
         self.cfg = cfg
         self.body = None                              # protocol 2 (boxbody.py), with the ANVE Box cloud
+        self.tube_page = ""                           # the cloud's page that plays what ANVE finds (tube.py)
         s, a, w = cfg["server"], cfg["audio"], cfg["wake"]
         v = cfg.get("voice") or {}
         if v.get("backend") == "anve-box":
@@ -82,6 +83,7 @@ class Device:
                 # protocol 2: the cloud runs the box's body through the box link (boxbody.py)
                 from .boxbody import BoxBody
                 self.body = BoxBody(self, cfg["boxlink"]["speaker_socket"], cfg["lumina"].get("dashboard_port", 8742))
+                self.tube_page = C.player_page(cfg)
         else:
             self.client = Client(s["url"], s["key_file"], engine=s["engine"], mode=s["mode"],
                                  speak=s["speak"], codec=s["codec"], on_json=self.on_json,
@@ -163,6 +165,10 @@ class Device:
         self.media = skills.Media(cfg["skills"].get("duck", 0.3), cfg["skills"].get("muffle", True),
                                   cfg["skills"].get("music_max", 0.0)) \
             if cfg["skills"]["enabled"] else None
+        if self.media and self.tube_page:
+            from .tube import Tube
+            self.media.browser.not_mine = self.tube_page.split("://", 1)[-1]
+            self.media.tube = Tube(self.media.browser, self.tube_page, on_change=self.body.music_changed)
         self.fillers = skills.Fillers() if cfg["thinking"]["mode"] == "voice" else None
         self.heard = ""                               # this request, as ANVE reports it
         self.offers = nlu.OfferWatch()                # does the next request answer ANVE's offer to play?
@@ -321,7 +327,7 @@ class Device:
         m = self.media
         playing = bool(m and (m.playing or m.ducked))
         return {"playing": playing,
-                "paused": bool(m and not playing and m.browser.has_media),
+                "paused": bool(m and not playing and (m.browser.has_media or m.tube and m.tube.paused)),
                 "episode": bool(m and m.episode.paused is not None and not m.episode.playing),
                 "last": self.last_intent, "age": time.monotonic() - self.last_intent_t,
                 "talking": self.heard_talking,
@@ -331,6 +337,10 @@ class Device:
         if not self.media:
             return None
         intent = nlu.understand(text, self._ctx())
+        if getattr(self.client, "songs", False) and intent and intent["do"] not in ("pause", "maker"):
+            # ANVE plays songs here (their D313) and knows what is meant; only a plain "stop" and "who made
+            # you" are quicker, or right, from here. This word list read "fan chala do" as a song's name.
+            return None
         if intent and intent["do"] == "volume" and self.body and self.body.offers("set_volume"):
             return None                               # ANVE does it with the box's own tool (D113)
         if intent and intent["do"] == "time" and not getattr(self.client, "can_type", True):
@@ -580,7 +590,7 @@ class Device:
                     self.heard_talking = self.has_spoken
                 self.heard += str(m.get("text") or "")
                 if self.media:
-                    if not self.holding and (COMMAND_LIKE.match(self.heard)
+                    if not self.holding and (COMMAND_LIKE.match(self.heard) and not getattr(self.client, "songs", False)
                                              or self._understand(self.heard)):
                         self.holding, self.hold_t, self.held = True, time.monotonic(), []
                         self.playback.flush()         # cut a "Sorry" that already started

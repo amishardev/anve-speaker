@@ -94,6 +94,7 @@ class BoxVoice:
         self._cloud_ends = False                           # `ready` said ends: "cloud" (part C, D103)
         self.cuts = False                                  # `ready` said cut: 1 (part C, D280): the cloud never stops
                                                            # her by itself; this speaker says when somebody speaks over her
+        self.songs = False                                 # `ready` said music: true (D313): ANVE plays songs here
         self._lost_at = 0.0                                # when the talk's line broke, until it is back
         self._cut_n = 0                                    # the number of the last such moment in this talk
         self._stop = asyncio.Event()
@@ -378,6 +379,7 @@ class BoxVoice:
             self._ready_t = time.monotonic()
             self._cloud_ends = ev.get("ends") == "cloud"
             self.cuts = ev.get("cut") == 1
+            self.songs = ev.get("music") is True
             if isinstance(ev.get("log"), str):             # a test box: this talk is logged (talklog.py, D282)
                 await self._emit({"type": "log", "talk": ev["log"]})
             if self._lost_at:                                # the line that broke is back
