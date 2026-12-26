@@ -195,7 +195,7 @@ class Device:
         self.spot_next = None                         # the newest segment waiting for the recogniser
         self._diag_checked, self._diag_until = 0.0, 0.0
         self._over = None                             # somebody speaks over our own music just now (_over_music)
-        self._near = False                            # ...as the listener hears it, until it says "back"
+        self.over_said: list = []                     # ...and what they say: (sound, whole?, up to this sample)
         self.stats = {"wakes": 0, "barges": 0, "cut_ins": 0, "waited": 0, "replaced": 0, "spot_ms": deque(maxlen=200)}
         self._look = "idle"
         # the phone app's API on the local network (appapi.py)
@@ -1169,18 +1169,25 @@ class Device:
 
     async def on_cut_in(self, word: dict):
         do = word.get("do")
-        self._near = do in ("lower", "stop")
         if do == "level":
             self.trail.note("level", db=word.get("db"), top=word.get("top"), s=word.get("s"), voice_db=self.voice_db)
             self._her_level(word)
             return
+        if do == "said":                                     # their sentence, the music taken out of it
+            said = base64.b64decode(word.get("words") or "")
+            if self._media_loud() and not (self.muted or self.ptt or self.recording or self.meeting):
+                self.over_said = [*self.over_said[-2:], (said, bool(word.get("whole")), self.index)]
+                if self._over is None or self._over.done():
+                    self._over = asyncio.create_task(self._over_music())
+            elif word.get("whole") and self.media and self.media.ducked and time.monotonic() - self.wake_t < 4.0:
+                asyncio.create_task(self._stop_in(said))
+            return
         if self.trail.on:
             self.trail.note({"stop": "sure", "lower": "lower", "back": "back"}.get(str(do), "listener"), ago=word.get("ago"),
                             may=self._may_cut_in(), **(word.get("n") or {}))
-        if do == "stop" and self._media_loud() and not (self.muted or self.ptt or self.recording or self.meeting):
-            if self._over is None or self._over.done():
-                self._over = asyncio.create_task(self._over_music(base64.b64decode(word.get("words") or "")))
-        elif do == "stop" and self._may_cut_in():
+        if do == "stop" and self._media_loud():
+            return                                           # over our own music: their sentence comes in a moment
+        if do == "stop" and self._may_cut_in():
             self.heard_by = word.get("n") or {}
             self.doubt, self.kept_back = 0.0, []
             await self._cut_in(float(word.get("ago") or 0.5), base64.b64decode(word.get("words") or ""),
@@ -1198,43 +1205,45 @@ class Device:
                 self.doubt = 0.0
             await self.playback.lower(False)
 
-    async def _over_music(self, words: bytes):
-        """Somebody near speaks while our own music plays. The song goes down at once, so that what they say is
-        clear; if it was for ANVE it is done, and if not the song comes back. Until 26 Dec 2026 "Hey ANVE" had to
-        be picked out of the song itself: the owner called nine times in a minute and was heard not once, while
-        the listener (cutin.py) had noticed every call. `words`: what it heard so far, without the music."""
-        began = time.monotonic()
-        first = self.index
-        await self.media.duck()
-        quiet = gone = 0.0
-        while time.monotonic() - began < 3.2 and quiet < 0.45 and gone < 0.2:       # until they have finished, or paused
-            before = self.voiced
-            await asyncio.sleep(0.09)
-            quiet = 0.0 if self.voiced > before else quiet + 0.09
-            gone = 0.0 if self._near else gone + 0.09
-        rest = b"".join(self.heard_buf)[-max(0, self.index - first) * 2:] if self.index > first else b""
-        said, last = words + rest, self.index
-        if len(said) < 16000 or not self.media.ducked or self.streaming or self.srv.get("cloud"):
-            return                                                   # too short for a word, or woken meanwhile
-        try:
-            d = await asyncio.get_running_loop().run_in_executor(self.pool, self.spotter.over_music, said)
-        except Exception:                                            # noqa: BLE001
-            log.exception("what was said over the music could not be read")
-            d = {"stop": "", "wake": False, "text": "", "ms": 0, "score": 0.0, "end_s": 0.0, "how": ""}
-        if self._diagnosing():
-            self._diag_keep(said, {**d, "vetoed": False}, True)
-        self.trail.note("over_music", text=d["text"][:80], stop=d["stop"], wake=d["wake"], how=d["how"], ms=d["ms"],
-                        s=round(len(said) / 32000, 1))
-        log.info("somebody spoke over the music (%.1f s, read in %d ms): %s", len(said) / 32000, d["ms"],
-                 "stop" if d["stop"] else "her name (%s)" % d["how"] if d["wake"] else "not for her")
-        if self.streaming or self.srv.get("cloud") or time.monotonic() - self.wake_t < 2.0:
-            return                                                   # "Hey ANVE" was heard the usual way meanwhile
-        if d["stop"] and (self.media.playing or self.media.ducked):
-            await self._stop_music_now("over the music")
-        elif d["wake"]:
-            await self._woken(d, last, said[int(d["end_s"] * RATE) * 2:])
-        else:
-            await self.media.unduck()
+    async def _over_music(self):
+        """Somebody near speaks while our own music plays: is it for ANVE? What they say comes from the listener
+        (cutin.py) with the music taken out, twice while they are still speaking and once whole. The song stays as it
+        is unless her name is in it: a song that goes down whenever people talk beside it defeats its purpose (the
+        owner, 26 Dec 2026, about the hour in which it did)."""
+        while self.over_said:
+            said, whole, at = self.over_said.pop(0)
+            if self.over_said and not whole:
+                continue                                     # a later piece holds this one and more
+            if len(said) < 22400 or not self._media_loud() or self.streaming or self.srv.get("cloud"):
+                continue
+            read = self.spotter.over_music if whole else self.spotter.named_over_music
+            try:
+                d = await asyncio.get_running_loop().run_in_executor(self.pool, read, said)
+            except Exception:                                # noqa: BLE001
+                log.exception("what was said over the music could not be read")
+                continue
+            if whole and self._diagnosing():
+                self._diag_keep(said, {**d, "vetoed": False}, True)
+            if whole or d["wake"]:
+                self.trail.note("over_music", text=d["text"][:80], stop=d["stop"], wake=d["wake"], how=d["how"], ms=d["ms"],
+                                model=d["model"], whole=whole, s=round(len(said) / 32000, 1))
+                log.info("somebody spoke over the music (%.1f s%s, read in %d ms, %.2f like her name): %s", len(said) / 32000,
+                         "" if whole else " so far", d["ms"], d["model"],
+                         "stop" if d["stop"] else "her name (%s)" % d["how"] if d["wake"] else "not for her")
+            if not self._media_loud() or self.streaming or self.srv.get("cloud") or time.monotonic() - self.wake_t < 2.0:
+                continue                                     # "Hey ANVE" was heard the usual way meanwhile
+            if d["stop"]:
+                await self._stop_music_now("over the music")
+            elif d["wake"]:
+                await self.media.duck()
+                await self._woken(d, at, said[int(d["end_s"] * RATE) * 2:])
+
+    async def _stop_in(self, said: bytes):
+        """Her name was known before they had finished: is the rest of the sentence "ruko"? (The usual watch reads
+        the microphone, in which the song was still loud.)"""
+        word = await asyncio.get_running_loop().run_in_executor(self.pool, self.spotter.says_stop, said)
+        if word and self.media.ducked:
+            await self._stop_music_now("after her name, over the music")
 
     async def _woken(self, d: dict, after: int, said: bytes):
         """Her name was called over the music: as after any "Hey ANVE", with what they said already."""

@@ -141,6 +141,26 @@ class Judge:
         return None
 
 
+class Sentence:
+    """What somebody says over the speaker's own music, handed over with the music taken out: after 0.9 and 1.4 s,
+    while they are still speaking (is it her name?), and once more whole, when they have finished or after 3.4 s."""
+
+    LOOKS = 45, 70                              # steps after they began
+    OVER, MOST = 18, 170                        # it ends after so many steps without them (0.36 s), or here
+
+    def __init__(self, since: int):
+        self.since, self.quiet, self.looks = since, 0, list(self.LOOKS)
+
+    def feed(self, k: int, p: float) -> bool | None:
+        """None: nothing to hand over now. False: what there is so far. True: it is whole."""
+        self.quiet = 0 if p >= 0.5 else self.quiet + 1
+        if self.quiet >= self.OVER or k - self.since >= self.MOST:
+            return True
+        due = [at for at in self.looks if k - self.since >= at]
+        self.looks = self.looks[len(due):]
+        return False if due else None
+
+
 class NoFault:
     """In place of a MicClock, for a microphone that keeps time (`[audio] mic_clock_repair = false`). On the virtual
     speaker, whose sound has small gaps just like that fault, the repair broke a healthy microphone (22 Dec 2026)."""
@@ -190,7 +210,7 @@ class Listener:
                                                 # very top, how much was taken away (for the log)
         self.hush = -60.0                       # how loud the room is when nobody speaks (dB)
         self.level: dict | None = None          # of the answer just ended: see `told`
-        self.clean = [np.zeros(STEP)] * 125     # what was left of the last 2.5 s: the person's words, whole
+        self.clean = [np.zeros(STEP)] * 200     # what was left of the last 4 s: the person's words, whole
         self.said = [np.zeros(960)] * 125       # ...and what was sent to the speaker meanwhile: her own words
 
     @property
@@ -314,10 +334,11 @@ class Listener:
                 "mic_db": round(float(10 * np.log10(np.mean(lately[:, 0]) + 1e-12)), 1) if len(lately) else None,
                 "top": round(float(np.mean(lately[:, 1])), 3) if len(lately) else 0.0, "near": bool(self.near), "able": bool(self.able)}
 
-    def words(self) -> bytes:
+    def words(self, since: int | None = None) -> bytes:
         """What the person has said so far over her voice, from a moment before it began: 16 kHz PCM16, at a
-        speaking level. The echo canceller of the usual path would have cut holes in it."""
-        n = int(np.clip(self.k - self.since + 15, 25, len(self.clean)))
+        speaking level. The echo canceller of the usual path would have cut holes in it.
+        since: a whole sentence, from this step on (see Sentence)."""
+        n = int(np.clip(self.k - (self.since if since is None else since) + 15, 25, 125 if since is None else len(self.clean)))
         x = np.convolve(np.concatenate(self.clean[-n:]), PRE ** np.arange(120))[:n * STEP]     # the lift taken out again
         y = np.zeros(2 * x.size)
         y[::2] = x * 2
@@ -468,7 +489,7 @@ def run(mic: str, speaker: str, net: str, state: str | None, keep: str | None, c
     ears = Listener(Net(net), beat, memory.get(), clock)
     tape: list[bytes] = []                      # the last 6 s, only with --keep
     recorder = Recorder(clips)
-    kept_at, count = None, {"lower": 0, "stop": 0, "back": 0}
+    kept_at, count, sentence = None, {"lower": 0, "stop": 0, "back": 0}, None
     fd, have, busy, steps, told, silent = record.stdout.fileno(), b"", 0.0, 0, time.monotonic(), -1  # -1: nothing heard yet
     orders = [] if sys.stdin is None or sys.stdin.isatty() else [sys.stdin.fileno()]
     try:
@@ -527,10 +548,16 @@ def run(mic: str, speaker: str, net: str, state: str | None, keep: str | None, c
                     if said == "stop":
                         note["words"] = base64.b64encode(ears.words()).decode()
                         note["hers"] = base64.b64encode(ears.hers()).decode()
+                        sentence = sentence or Sentence(ears.since)
                     print(json.dumps(note), flush=True)
                     log.info("%s (%.0f %% sure, began %.2f s ago)", said, ears.p * 100, note["ago"])
                     if keep and said != "back":
                         kept_at = ears.k + 50
+                whole = sentence.feed(ears.k, ears.p) if sentence else None
+                if whole is not None:
+                    print(json.dumps({"do": "said", "whole": whole,
+                                      "words": base64.b64encode(ears.words(sentence.since)).decode()}), flush=True)
+                    sentence = None if whole else sentence
                 busy += time.perf_counter() - t
                 steps += 1
                 if keep:
@@ -607,7 +634,8 @@ class CutIn:
     """Keeps the program above running next to the speaker and passes its words on:
     `on_word({"do": "lower" | "stop" | "back", "ago": seconds since the person began, ...})`, and after each answer
     `{"do": "level", "db": how loud she arrived at the microphone, "top": the share of it at its very limit}`; with
-    "stop" come the person's `words` so far, and `hers`: what she was saying meanwhile (16 kHz PCM16, base64)."""
+    "stop" come the person's `words` so far, and `hers`: what she was saying meanwhile (16 kHz PCM16, base64). Then
+    `{"do": "said", "words", "whole"}`: their sentence, twice while they speak and once whole (for speech over music)."""
 
     def __init__(self, on_word, state: str | None = None, keep: str | None = None, clock: bool = False,
                  clips: str | None = None):

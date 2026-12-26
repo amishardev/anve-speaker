@@ -536,6 +536,9 @@ class Spotter:
         # the trained wake model and what it may do (set by main from the config):
         # head_live False = "shadow": its score is only reported, it wakes nothing
         self.head, self.head_limit, self.head_live = None, 0.9, False
+        # ...and over the speaker's own music, once somebody near is known to speak: of 33 things said beside the
+        # box in the owner's office none came to 0.3 (26 Dec 2026)
+        self.over_limit = 0.5
         # the owner's recorded "stop": stops the music at once, without a wake and
         # without the cloud (tools/wake_enroll.py --stop). None or empty = off. The
         # owner says "ANVE ... stop" with a pause, so the two words arrive as two clips
@@ -605,20 +608,31 @@ class Spotter:
         words, _ = self.words(tail, hotwords=STOP_HINT, no_repeat=3)
         return stop_in([t for t in (_norm(w) for w, _s, _e in words) if t])
 
-    def over_music(self, pcm16: bytes) -> dict:
-        """Somebody near spoke over the speaker's own music, which has been turned down since: is it for ANVE?
-        {"stop": the stop order in it or "", "wake", "end_s": where her name ends, "text", "score", "ms"}."""
+    def named_over_music(self, pcm16: bytes) -> dict:
+        """The quick look while they are still speaking (0.1 to 0.2 s): her name, by its sound alone."""
         t0 = time.monotonic()
+        able = self.head is not None and self.head.session is not None and len(pcm16) >= 22400
+        sure = self.head.score(self.embed(pcm16)) if able else 0.0
+        return {"wake": sure >= self.over_limit, "end_s": 0.0, "how": "voice", "stop": "", "text": "", "score": round(sure, 3),
+                "model": round(sure, 3), "ms": int((time.monotonic() - t0) * 1000)}
+
+    def over_music(self, pcm16: bytes) -> dict:
+        """Somebody near has spoken over the speaker's own music: is it for ANVE? The sound comes from the listener
+        (cutin.py), without the music. {"stop": the stop order after her name, or "", "wake", "end_s": where her name
+        ends, "how", "text", "score", "model": how much it sounds like her name, "ms"}. An order without her name is
+        for somebody else in the room."""
+        t0 = time.monotonic()
+        model = self.named_over_music(pcm16)["model"]
         words, conf = self.words(pcm16, hotwords=STOP_HINT, no_repeat=3)
         toks = [t for t in (_norm(w) for w, _s, _e in words) if t]
         end, how = find_wake(words) or find_wake_anywhere(words), "words"
-        if end is None and self.head and self.head.session is not None and len(pcm16) >= 22400 and \
-                self.head.score(self.embed(pcm16)) >= self.head_limit:
+        stop = stop_in(toks)
+        if end is None and model >= (0.15 if stop else self.over_limit):         # the two together say enough
             end, how = 0.0, "voice"
         if end is None and name_like(toks):
             end, how = 0.0, "nearly"                         # where it ends isn't known: all of it goes to the cloud
-        return {"wake": end is not None, "end_s": end or 0.0, "how": how, "stop": stop_in(toks), "text": " ".join(toks),
-                "score": round(conf, 3), "ms": int((time.monotonic() - t0) * 1000)}
+        return {"wake": end is not None, "end_s": end or 0.0, "how": how, "stop": stop if end is not None else "",
+                "text": " ".join(toks), "score": round(conf, 3), "model": model, "ms": int((time.monotonic() - t0) * 1000)}
 
     def embed(self, pcm16: bytes) -> np.ndarray:
         """One unit vector per 20 ms of the first 3 s of a clip, from the Whisper encoder.
