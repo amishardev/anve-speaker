@@ -55,4 +55,21 @@ limit, made up by calculation; and the listener itself. 160 minutes, 7,911 piece
 | 89 pieces of real songs alone, at 0.98 | 0 | 1 |
 | 33 things said beside the box in the office, at 0.9 | 0 | 0 |
 
-Not measured: real people other than the owner; calls of the owner over a song in the room (their next try).
+**These calls were at most 12 dB below the song at the microphone, and noticed by the listener.** Below that it
+falls off quickly (0.98, or 0.93 twice; every call counted, noticed or not):
+
+| The voice against the song, at the microphone | Known |
+|---|---|
+| 0 to 12 dB above | 98 % |
+| 0 to 8 dB below | 83 to 87 % |
+| 8 to 12 dB below | 81 % |
+| 12 to 16 dB below | 42 % |
+| 16 to 20 dB below | 25 % |
+| 20 to 24 dB below | none |
+
+In the owner's room that evening the song arrived at -10 dBFS and their voice at -32 to -38, because music had
+been let 13 dB louder than its limit since the afternoon: none of six pieces of speech over it was known as a
+call (0.01 each). The limit (`[skills] music_max`) is back; for louder songs the microphone has to stand
+further from the loudspeaker.
+
+Not measured: real people other than the owner; the owner's calls over a song at the limit (their next try).
