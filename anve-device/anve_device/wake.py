@@ -43,6 +43,7 @@ STOP_WORDS = {"stop", "cancel", "quiet", "enough", "pause", "silence", "shut"}
 # jao", "band karo", "band kar do", "gaana band karo", "bas" and "bas karo" in six voices, and none of 65 other
 # orders over music ("agla lagao", "Kesariya laga do") read as one; nor did any of 89 clips of loud music alone (26 Dec 2026).
 STOP_HINT = "Hey ANVE, ruko. Band karo. Bas karo. Stop the music"
+WAIT_HINT = "Hey ANVE. Ruko. Ek minute, suno. Bas. Wait, listen"
 _STOP_HINDI = re.compile(r"\b(ruko+|roko|rok ?do\w*|ruk ?jao|rook ?ja\w*|band ?(karo?|kar do|ho jao?)|gana ?band? ?karo|bas ?karo?|bos ?karo|chup)\b|^(gana )?bas$")
 # ...and what may stand beside them: "ruko la la dao" is how it once wrote "agla lagao"
 _STOP_TALK = set("ruko rukoo roko rok ruk rook jao jal ja band bandh karo kar kara karna do doi dow ho gana gaana ganabankaro ganabandkaro bas bos "
@@ -392,6 +393,18 @@ def stop_after_name(toks: list) -> str:
     return stop
 
 
+#: What people say to get a word in while she speaks, as this model writes it.
+_WAIT = re.compile(r"\b(ruk(o+|na|iye|iya|ie)?|ruk ?ja\w*|rook(o|na|iye)|e?k min(ute?|at|it)?|ek sec(ond)?|ek baat|meri baat|suno+|suniye|sun ?na|"
+                   r"wait|hold on|hang on|one (minute|second|sec)|listen|stop|bas( ?karo?)?|chup)\b")
+
+
+def asks_her_to_wait(toks: list) -> str:
+    """"Ruko", "ek minute, suno", "wait": said by somebody who isn't the one she is talking with, that stops her too
+    (the owner's rule, 27 Dec 2026). Only a short sentence: in a longer one among themselves it is for somebody else."""
+    m = _WAIT.search(" ".join(toks)) if 0 < len(toks) <= 5 else None
+    return m.group(0) if m else ""
+
+
 # "Hey ANVE" as this model writes it when it is said over a song: "And we", "What can we stop?", "It's an with
 # what I say is ganico skip" (the owner's box, 26 Dec 2026). Only believed while somebody near is known to speak
 # over the music (cutin.py), and only at the beginning.
@@ -705,6 +718,18 @@ class Spotter:
         return {"wake": end is not None, "end_s": end or 0.0, "how": how, "stop": stop if end is not None else "",
                 "text": " ".join(toks), "score": round(conf, 3), "model": model, "name": d["name"], "quit": d["quit"],
                 "ms": int((time.monotonic() - t0) * 1000)}
+
+    def over_her(self, pcm16: bytes) -> dict:
+        """Somebody has spoken over ANVE's own voice, and not the one she is talking with: do they call her, or say
+        "ruko"? The sound comes from the listener (cutin.py), without her voice. {"wake", "stop", "text", "ms", "model"}."""
+        t0 = time.monotonic()
+        d = self.named_over_music(pcm16)
+        if d["wake"]:
+            return {"wake": True, "stop": "", "text": d.get("text", ""), "model": d["model"], "ms": int((time.monotonic() - t0) * 1000)}
+        words, _conf = self.words(pcm16, hotwords=WAIT_HINT, no_repeat=3)
+        toks = [t for t in (_norm(w) for w, _s, _e in words) if t]
+        return {"wake": (find_wake(words) or find_wake_anywhere(words)) is not None, "stop": asks_her_to_wait(toks), "text": " ".join(toks),
+                "model": d["model"], "ms": int((time.monotonic() - t0) * 1000)}
 
     def embed(self, pcm16: bytes) -> np.ndarray:
         """One unit vector per 20 ms of the first 3 s of a clip, from the Whisper encoder.

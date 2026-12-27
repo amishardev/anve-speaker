@@ -13,7 +13,7 @@ from collections import deque
 import numpy as np
 
 SKIP = {"parts"}                                 # the network's weights: they belong to the code
-HISTORY = (("clock", "_blocks"), ("answer",), ("took",))  # long lists that are only added to: shared, not copied
+HISTORY = (("clock", "_blocks"), ("answer",), ("took",), ("clean",), ("said",))  # long lists that are only added to: shared, not copied
 COARSE = {"_blocks"}                             # 40 s of the microphone clock's evidence: nine tenths of the size, and
                                                  # half the digits are enough (it only shapes how the beat is found)
 

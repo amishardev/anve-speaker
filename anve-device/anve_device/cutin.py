@@ -4,11 +4,12 @@
 
 It records two things in one stream, so that they can never slip against each other: the plain
 microphone, and what is being sent to the speaker. Her own voice is taken out (micclock.py,
-follow.py); a small network listens to what is left; and nobody is believed at the first sound:
-    lower   something sounds like a person: her voice goes down
-    stop    with her voice down it still sounds like a person, and it is not her own echo that
-            has moved: she stops
-    back    it was nothing: her voice comes up again
+peaks.py, follow.py); a small network listens to what is left; and nobody is believed at the first
+sound. She talks on meanwhile, as loud as before (since 27 Dec 2026, docs/no-gaps-plan.md):
+    lower   something sounds like a person
+    back    it was nothing
+    stop    it is a person, and it is the voice she is talking with (whose.py): she stops
+    other   it is a person, but not that one: she talks on, unless they call her or say "ruko"
 Each is one line of JSON on the output, read by `CutIn` for main.py. Everything stays on this
 device, and nothing is kept unless --keep names a folder (for tests)."""
 import argparse
@@ -34,7 +35,9 @@ from .first import first
 from .follow import EDGES, PRE, STEP, Follow, Front, bands
 from .micclock import MicClock
 from .micrepair import Beat, _end_with_me
+from .peaks import Peaks
 from .statepack import copied, pack
+from .whose import RATE as VOICE, Aside, Speech, Suspicion, Whose
 
 BANDS = EDGES.size - 1
 SPAN = 256                                      # samples per look (32 ms), one look every 20 ms
@@ -186,11 +189,15 @@ class Listener:
     HUSH = 6.0                                  # ...and so is a leftover this close (dB) to the room without anybody
     SEEN = 0.2                                  # this much of the last 3 s of her voice at least has to have been taken away
     LOST_FOR, AGAIN = 400, 1000                 # hardly ever enough in 8 s of her voice: learn anew, at most every 20 s
+    HELD = 500                                  # steps kept of what is left (10 s)
     WAY = 0.037                                 # s from the microphone through the clock repair to the follower
+    PEAKS = True                                # (the tests compare it with how it was)
 
-    def __init__(self, net: Net, beat: float | None = None, room: dict | None = None, clock: bool = True):
+    def __init__(self, net: Net, beat: float | None = None, room: dict | None = None, clock: bool = True, soft: bool | None = None):
+        """clock: the microphone is the one that loses pieces; soft: ...and cuts peaks off its own way (the same one)."""
         self.clock = MicClock(period=beat, look=2) if clock else NoFault()
         self.sent, self.mic = Front(), Front()
+        self.peaks = Peaks(clock if soft is None else soft)     # what the microphone cuts off her voice, put back
         self.follow, self.features, self.net, self.judge = Follow(room), Features(), net, Judge()
         self.flags = np.zeros(156, bool)
         self.k = self.began = 0
@@ -210,7 +217,8 @@ class Listener:
                                                 # very top, how much was taken away (for the log)
         self.hush = -60.0                       # how loud the room is when nobody speaks (dB)
         self.level: dict | None = None          # of the answer just ended: see `told`
-        self.clean = [np.zeros(STEP)] * 200     # what was left of the last 4 s: the person's words, whole
+        self.clean = [np.zeros(STEP)] * self.HELD   # what was left of the last seconds: the person's words, whole
+        self.asking: list | None = None         # what was said before she began to speak: her request (see `request`)
         self.said = [np.zeros(960)] * 125       # ...and what was sent to the speaker meanwhile: her own words
 
     @property
@@ -255,12 +263,17 @@ class Listener:
         return self.asked is None or 10 * np.log10(l3) > self.asked - self.NEAR
 
     def feed(self, mic: np.ndarray, sent: np.ndarray) -> str | None:
-        x = self.clock.feed(mic)
-        flags = np.concatenate([self.flags, self.clock.made])
+        return self.hear(self.clock.feed(mic), self.clock.made, sent)
+
+    def hear(self, x: np.ndarray, bridged: np.ndarray, sent: np.ndarray) -> str | None:
+        """The same, with the microphone on true time already. bridged: which samples of it were made up."""
+        flags = np.concatenate([self.flags, bridged])
         self.flags = flags[-156:]
         made = (np.lib.stride_tricks.sliding_window_view(flags, 157)[::6].any(1) if flags.any()
                 else np.zeros(STEP, bool))
-        a, b = self.sent.feed(sent / 32768), self.mic.feed(x / 32768)
+        a, now = self.sent.feed(sent / 32768), self.follow.n
+        self.peaks.feed(self.sent.plain)
+        b = self.mic.feed(x / 32768 + (self.peaks.of(self.follow, now) if self.PEAKS else 0.0))
         left, hers, expect = self.follow.step(a, b, made, float(np.mean(np.abs(x) > 30500)))
         self.k += 1
         self.clean = self.clean[1:] + [left]
@@ -281,6 +294,7 @@ class Listener:
             if self.k - self.spoke > 100:       # she begins to speak
                 self.began = self.k
                 self.net.reset()
+                self.asking = self.clean[-min(self.HELD, self.k - self.spoke - 30):]
                 if len(self.before) >= 100:     # a softer voice takes over within a few answers
                     self.hush = float(np.percentile(self.before, 20))
                     self.asked = max(float(np.percentile(self.before, 95)), (self.asked or -120.0) - 3.0)
@@ -292,7 +306,7 @@ class Listener:
         if np.mean(a * a) > 3e-6:               # she is being played, and loud enough to say something (-55 dBFS)
             gone = 10 * np.log10((np.mean(b * b) + 1e-12) / (np.mean(left * left) + 1e-12))
             self.took = (self.took + [gone])[-3000:]
-            self.answer.append((np.mean((mic / 32768) ** 2), np.abs(mic).max() > 32000, gone))
+            self.answer.append((np.mean((x / 32768) ** 2), np.abs(x).max() > 32000, gone))
             ok = bool(gone > self.GONE or self.loud[-1] < self.hush + self.HUSH)
             self.enough = (self.enough + [ok])[-self.LOST_FOR:]
             if ok or not self.follow.odd:       # what is odd may be a person, and says nothing about her
@@ -339,13 +353,12 @@ class Listener:
         speaking level. The echo canceller of the usual path would have cut holes in it.
         since: a whole sentence, from this step on (see Sentence)."""
         n = int(np.clip(self.k - (self.since if since is None else since) + 15, 25, 125 if since is None else len(self.clean)))
-        x = np.convolve(np.concatenate(self.clean[-n:]), PRE ** np.arange(120))[:n * STEP]     # the lift taken out again
-        y = np.zeros(2 * x.size)
-        y[::2] = x * 2
-        t = np.arange(-20, 21)
-        y = np.convolve(y, np.sinc(t / 2) / 2 * np.kaiser(41, 6.0), "same")
-        loud = np.sqrt(np.sort(np.mean(y[:y.size // 640 * 640].reshape(-1, 640) ** 2, 1))[-5:].mean()) + 1e-6
-        return (np.clip(y * min(0.13 / loud, 12.0), -1, 1) * 32767).astype("<i2").tobytes()
+        return (plain(self.clean[-n:]) * 32767).astype("<i2").tobytes()
+
+    def request(self) -> list | None:
+        """Once after she began to speak: what was said before that, step by step (for `voice_of`)."""
+        asking, self.asking = self.asking, None
+        return asking
 
     def hers(self) -> bytes:
         """What she herself was saying in that same stretch, as it went to the speaker: 16 kHz PCM16. Beside
@@ -353,6 +366,127 @@ class Listener:
         with it, 24 of 27 stops for nothing were seen as such; without it, 12 of 25)."""
         n = int(np.clip(self.k - self.since + 15, 25, len(self.said)))
         return np.clip(np.concatenate(self.said[-n:])[::3] * 2, -32767, 32767).astype("<i2").tobytes()
+
+
+def plain(steps: list) -> np.ndarray:
+    """What is left (8 kHz, lifted), as sound: 16 kHz, at a speaking level."""
+    x = np.convolve(np.concatenate(steps), PRE ** np.arange(120))[:len(steps) * STEP]          # the lift taken out again
+    y = np.zeros(2 * x.size)
+    y[::2] = x * 2
+    t = np.arange(-20, 21)
+    y = np.convolve(y, np.sinc(t / 2) / 2 * np.kaiser(41, 6.0), "same")
+    loud = np.sqrt(np.sort(np.mean(y[:y.size // 640 * 640].reshape(-1, 640) ** 2, 1))[-5:].mean()) + 1e-6
+    return np.clip(y * min(0.13 / loud, 12.0), -1, 1)
+
+
+def voice_of(steps: list) -> np.ndarray | None:
+    """The moments with a voice in them, joined: who asked her? None: too little to know a voice by."""
+    if len(steps) < 40:
+        return None
+    db = 10 * np.log10(np.mean(np.stack(steps) ** 2, 1) + 1e-12)
+    db = 10 * np.log10(np.convolve(10 ** (db / 10), np.ones(5) / 5, "same"))
+    on = db > max(np.percentile(db, 97) - 16.0, np.percentile(db, 10) + 8.0)
+    on = np.convolve(on, np.ones(7), "same") > 0
+    if on.sum() < 40:                           # 0.8 s
+        return None
+    return plain(steps)[np.repeat(on, 2 * STEP)]
+
+
+# ---------------------------------------------------------------------- may this one stop her?
+
+
+class Sure:
+    """She is talking, and somebody speaks. The person she is talking with may stop her just by speaking; anybody else
+    says her name, or "ruko" (the owner's rule, 27 Dec 2026). She talks on until it is clear, half a second to a second.
+
+    While nobody else has been heard in the room, a hint of speech is enough: whoever speaks is the one she is talking
+    with. (163 real interruptions laid over her voice at 95 and 100 % volume, 27 Dec 2026: 90 of 100 stop her, half of
+    them within 0.66 s. In 24 minutes of her voice alone nothing did but sounds that were in the room.) In company the
+    voices are compared (whose.py) as often as `Suspicion` looks; the voice of the person she is talking with is known
+    from what they asked. (After half a second a voice says little, 0.77 of 1; after a second 0.88, after two 0.96. Nine
+    of ten of the one stop her, and a quarter of the others, most of whom are let go again: main._somebody_else.)
+
+    `feed` is given what the judge says and returns what to pass on, or None: (word, why, the step in which it began)."""
+
+    #: How alike it has to be for "it is them", by how long they have spoken (s)...
+    SAME = (0.6, 0.33), (0.9, 0.30), (1.2, 0.28), (99, 0.27)
+    #: ...and by how long they had spoken in all, once they have finished.
+    AFTER = (0.7, 0.15), (1.2, 0.20), (99, 0.24)
+    HINT = 0.3                                  # this much like speech somewhere in it: it isn't only a noise
+
+    def __init__(self, whose=None, speech=None, aside=None):
+        self.whose, self.speech, self.aside = whose or Whose(), speech or Speech(), aside or Aside()
+        self.now: Suspicion | None = None
+        self.n = 0                              # the number of the present suspicion
+        self.heard: deque = deque()             # what came of the looks: (n, seconds, whole, how alike, how much like speech)
+        self.last: tuple = (None, None)         # how alike, and whether it is speech, at the last look
+        self.on = False                         # a talk is on
+        self.company = False                    # other people have been heard lately
+
+    def talk(self, on: bool):
+        """A talk begins, or is over: the voices of the one before are forgotten."""
+        self.on, self.now = on, None
+        self.aside.do(self.whose.forget, must=True)
+
+    def asked(self, steps: list | None):
+        """What was said before she began to speak."""
+        if steps and self.on and self.whose.net is not None:
+            self.aside.do(lambda: self._asked(steps), must=True)
+
+    def _asked(self, steps: list):
+        voice = voice_of(steps)
+        if voice is not None:
+            alike = self.whose.asked(voice)
+            log.info("the voice that asked (%.1f s of it): %.2f like one before; %d known", len(voice) / VOICE, alike, len(self.whose.people))
+
+    def _look(self, n: int, words: bytes, seconds: float, whole: bool):
+        x = np.frombuffer(words, "<i2").astype(np.float64) / 32768
+        self.heard.append((n, seconds, whole, self.whose.like(x) if self.company else None, self.speech.of(x)))
+
+    def _says(self, seconds: float, whole: bool, alike: float | None, speech: float | None) -> tuple[str, str] | None:
+        def of(table):
+            return next(line for upto, line in table if seconds <= upto)
+        some = speech is None or speech > self.HINT
+        if alike is not None:
+            if alike >= of(self.SAME):
+                return "stop", f"the same voice ({alike:.2f} after {seconds:.1f} s)"
+            if whole:
+                return ("stop", f"probably the same voice ({alike:.2f})") if alike >= of(self.AFTER) and some else \
+                    ("other", f"another voice ({alike:.2f})") if some else ("back", "no speech in it")
+            return None
+        if some:
+            return "stop", "speech"
+        return ("back", "no speech in it") if whole else None
+
+    def feed(self, said: str | None, ears) -> tuple[str, str, int] | None:
+        if self.now is None:
+            if said != "stop":
+                return None
+            if not ears.speaking or not self.on:
+                return "stop", "she had finished" if not ears.speaking else "no talk is on", ears.since
+            self.now, self.last, self.n = Suspicion(ears.since), (None, None), self.n + 1
+        since = self.now.since
+        if not ears.speaking:                   # her answer is over: nothing is left to protect
+            self.now = None
+            return "stop", "she had finished", since
+        if self.now.looks is not None:
+            whole = self.now.feed(ears.k, ears.p)
+            if whole is not None:
+                n, seconds, words = self.n, (ears.k - since) * 0.02, ears.words(since)
+                self.aside.do(lambda: self._look(n, words, seconds, whole), must=whole)
+                if whole:
+                    self.now.looks = None       # the last look: its answer decides
+        while self.heard:
+            n, seconds, whole, alike, speech = self.heard.popleft()
+            if n != self.n:
+                continue
+            self.last = alike, speech
+            word = self._says(seconds, whole, alike, speech)
+            if word:
+                self.now = None
+                self.heard.clear()
+                return *word, since
+        return None
 
 
 # ---------------------------------------------------------------------- the program
@@ -489,7 +623,8 @@ def run(mic: str, speaker: str, net: str, state: str | None, keep: str | None, c
     ears = Listener(Net(net), beat, memory.get(), clock)
     tape: list[bytes] = []                      # the last 6 s, only with --keep
     recorder = Recorder(clips)
-    kept_at, count, sentence = None, {"lower": 0, "stop": 0, "back": 0}, None
+    sure = Sure()
+    kept_at, count, sentence = None, {"lower": 0, "stop": 0, "back": 0, "other": 0}, None
     fd, have, busy, steps, told, silent = record.stdout.fileno(), b"", 0.0, 0, time.monotonic(), -1  # -1: nothing heard yet
     orders = [] if sys.stdin is None or sys.stdin.isatty() else [sys.stdin.fileno()]
     try:
@@ -503,7 +638,7 @@ def run(mic: str, speaker: str, net: str, state: str | None, keep: str | None, c
             if not ready:
                 log.warning("nothing was recorded for 5 s")
                 return 1
-            if orders and orders[0] in ready:   # {"louder": 1.5}, {"clip": ...}, {"talk": true}
+            if orders and orders[0] in ready:   # {"louder": 1.5}, {"clip": ...}, {"talk": true}, {"talking": true}, {"company": true}
                 told_us = os.read(orders[0], 1 << 12)
                 orders = orders if told_us else []
                 for line in told_us.splitlines():
@@ -514,6 +649,12 @@ def run(mic: str, speaker: str, net: str, state: str | None, keep: str | None, c
                             continue
                         if "talk" in order:     # its knowledge is kept only while a talk is logged
                             recorder.live = 50 * 3600 if order["talk"] else 0
+                            continue
+                        if "talking" in order:  # a talk begins or is over: the voices of the last one are forgotten
+                            sure.talk(bool(order["talking"]))
+                            continue
+                        if "company" in order:  # other people are, or are not, in the room
+                            sure.company = bool(order["company"])
                             continue
                         ears.louder(float(np.clip(order["louder"], 0.05, 20.0)))
                     except (ValueError, KeyError, TypeError):
@@ -540,18 +681,32 @@ def run(mic: str, speaker: str, net: str, state: str | None, keep: str | None, c
                 was = ears.speaking
                 recorder.feed(piece, ears)
                 said = ears.feed(x[:, 0], x[:, 1])
-                if said:
-                    count[said] += 1
-                    note = {"do": said, "ago": round((ears.k - ears.since) * 0.02 + 0.06, 2), "p": round(ears.p, 2)}
+                sure.asked(ears.request())
+                if said == "stop":
+                    sentence = sentence or Sentence(ears.since)
+                word = sure.feed(said, ears)
+                if word and word[0] == "back":
+                    said, word = "back", None
+                if said == "stop" and word is None or said in ("lower", "back"):    # she talks on; only for the log, and
+                    do = "somebody" if said == "stop" else said                     # for the moment after her last word
+                    note = {"do": do, "ago": round((ears.k - ears.since) * 0.02 + 0.06, 2), "p": round(ears.p, 2)}
                     if clips:
                         note["n"] = ears.numbers()
-                    if said == "stop":
-                        note["words"] = base64.b64encode(ears.words()).decode()
-                        note["hers"] = base64.b64encode(ears.hers()).decode()
-                        sentence = sentence or Sentence(ears.since)
                     print(json.dumps(note), flush=True)
-                    log.info("%s (%.0f %% sure, began %.2f s ago)", said, ears.p * 100, note["ago"])
-                    if keep and said != "back":
+                    if said != "stop":
+                        count[said] += 1
+                if word:
+                    do, why, since = word
+                    count[do] += 1
+                    alike, speech = sure.last
+                    note = {"do": do, "ago": round((ears.k - since) * 0.02 + 0.06, 2), "p": round(ears.p, 2), "why": why,
+                            "like": None if alike is None else round(alike, 2), "speech": None if speech is None else round(speech, 2),
+                            "words": base64.b64encode(ears.words(since)).decode(), "hers": base64.b64encode(ears.hers()).decode()}
+                    if clips:
+                        note["n"] = ears.numbers()
+                    print(json.dumps(note), flush=True)
+                    log.info("%s: %s (%.0f %% sure that it is somebody, began %.2f s ago)", do, why, ears.p * 100, note["ago"])
+                    if keep:
                         kept_at = ears.k + 50
                 whole = sentence.feed(ears.k, ears.p) if sentence else None
                 if whole is not None:
@@ -577,7 +732,7 @@ def run(mic: str, speaker: str, net: str, state: str | None, keep: str | None, c
                 log.info("her voice at the microphone: %s, %.1f ms late (%.2f)", entry[1], entry[2], entry[3])
             ears.follow.log.clear()
             if time.monotonic() - told > 600:
-                log.info("%.0f %% of one core; her voice goes down by %.0f dB; %d lowered, %d stopped, %d brought back",
+                log.info("%.0f %% of one core; her voice goes down by %.0f dB; %d suspicions, %d stops, %d of them nothing, %d others",
                          busy / (steps * 0.02) * 100, np.median(ears.took) if ears.took else 0, *count.values())
                 told, busy, steps = time.monotonic(), 0.0, 0
     finally:
@@ -632,9 +787,11 @@ def main() -> int:
 
 class CutIn:
     """Keeps the program above running next to the speaker and passes its words on:
-    `on_word({"do": "lower" | "stop" | "back", "ago": seconds since the person began, ...})`, and after each answer
+    `on_word({"do": "lower" | "back" | "somebody" | "stop" | "other", "ago": seconds since the person began, ...})` (only
+    after "stop" is she to be silent), and after each answer
     `{"do": "level", "db": how loud she arrived at the microphone, "top": the share of it at its very limit}`; with
-    "stop" come the person's `words` so far, and `hers`: what she was saying meanwhile (16 kHz PCM16, base64). Then
+    "stop" and "other" come the person's `words` so far, and `hers`: what she was saying meanwhile (16 kHz PCM16, base64),
+    `why`, how `like` the voice she is talking with it is, and how much like `speech` (0 to 1, or None). Then
     `{"do": "said", "words", "whole"}`: their sentence, twice while they speak and once whole (for speech over music)."""
 
     def __init__(self, on_word, state: str | None = None, keep: str | None = None, clock: bool = False,
@@ -642,6 +799,7 @@ class CutIn:
         self.on_word, self.state, self.keep, self.clock, self.clips = on_word, state, keep, clock, clips
         self._task = self._proc = None
         self._volume = self._loop = None
+        self.known = {}                         # whether a talk is on, and company: told again after a restart
 
     def volume(self, now: float):
         """The speaker's volume is `now` (0 to 1, as PipeWire counts: the sound's strength is its cube). From any
@@ -659,7 +817,8 @@ class CutIn:
                 log.warning("the listener could not be told of the new volume")
 
     def ask(self, order: dict):
-        """An order of the talk log: a clip, or whether a talk is on."""
+        """An order: a clip, or whether a talk is logged; whether a talk is on, and whether other people are here."""
+        self.known.update({k: v for k, v in order.items() if k in ("talking", "company")})
         self._tell(order)
 
     async def start(self, mic: str, speaker: str):
@@ -686,6 +845,8 @@ class CutIn:
             self._proc = p = await asyncio.create_subprocess_exec(
                 sys.executable, "-m", "anve_device.cutin", "--mic", mic, "--speaker", speaker, *more,
                 stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, limit=1 << 20)
+            for k, v in self.known.items():
+                self._tell({k: v})
             async for line in p.stdout:
                 try:
                     word = json.loads(line)

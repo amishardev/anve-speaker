@@ -281,7 +281,21 @@ async def main():
     await t.on_event({"type": "heard", "text": "bas"})
     await t.on_sound(b"\x07\x00" * 100)
     await bv.send({"type": "wake"})                           # "Hey ANVE" over her answer, or the button
-    check("her name over her answer: the cloud is told too, under a new number", t.told[-1] == {"type": "cut", "id": 4, "real": True})
+    check("her name over her answer: the cloud is told too, under a new number", t.told[-1] == {"type": "cut", "id": 4, "real": True, "called": True})
+    await t.on_event({"type": "heard", "text": "aur batao"})
+    await t.on_sound(b"\x07\x00" * 100)
+    number = bv.hold()
+    await bv.send({"type": "wake", "word": "", "score": 1.0, "cut": number, "told": False})
+    n = len(sound)
+    await t.on_sound(b"\x08\x00" * 100)
+    await t.on_event({"type": "interrupted"})
+    check("the last of her sentence, on its way when she was stopped, is kept: perhaps nobody wanted anything (D314)",
+          len(sound) == n and bv.take_back() == b"\x08\x00" * 100)
+    await bv.send({"type": "cut", "id": number, "nobody": True})
+    check("...and that is what the cloud is told", t.told[-1] == {"type": "cut", "id": number, "nobody": True})
+    check("a question about somebody else's words has a number of its own", bv.another() == number + 1)
+    await t.on_event({"type": "others"})
+    check("other people are in the room: the speaker is told", {"type": "others"} in got)
     FakeTalk.cuts = False
 
     await bv.close()

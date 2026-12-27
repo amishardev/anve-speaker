@@ -116,7 +116,12 @@ class Device:
         self.her_text = ""                            # what she has said in this answer, for the log
         self.cut: dict | None = None                  # an answer just cut off, until it is certain that somebody spoke
                                                       # ("held": only paused, and nothing of the room goes out yet)
+        self.left: dict | None = None                 # the rest of an answer that a person stopped, until their words come
+        self.unsure: dict = {}                        # other people's words over her: ANVE Box is asked whether they are for her
         self.voiced = 0                               # frames with speech in them so far (40 ms each)
+        self.talking = False                          # what the listener was told last: is a talk on?
+        self.company_until = 0.0                      # other people have been heard here: until then their voices are told apart
+        self.room_talk: list[float] = []              # when somebody spoke here lately, and not to her
         self.doubt = 0.0                              # when the listener last thought somebody began over her voice
         self.kept_back: list = []                     # the microphone since her answer ended, until it has decided
         self.mistakes: list[float] = []               # when she had stopped, and nobody had spoken
@@ -199,6 +204,7 @@ class Device:
         self.fillers = skills.Fillers() if cfg["thinking"]["mode"] == "voice" else None
         self.heard = ""                               # this request, as ANVE reports it
         self.offers = nlu.OfferWatch()                # does the next request answer ANVE's offer to play?
+        self.answers = 0                              # how often she has begun to speak so far
         self.has_spoken = False                       # ANVE has said something in this talk...
         self.heard_talking = False                    # ...before this request: it is a conversation
         self.heard_offered = False                    # this request does: see _ctx
@@ -287,6 +293,7 @@ class Device:
         if now < self.drop_reply_until:
             return                       # a local skill answered this request instead
         pcm = self._soft(pcm)
+        self.left = None                 # she answers them: the rest of the old answer is not wanted any more
         if self.holding:
             # The request began like a command to the speaker ("play ..."). ANVE cannot
             # play music and starts "Sorry, I can't ..."; that was audible before the
@@ -530,6 +537,15 @@ class Device:
             self.trail.note("state", s=s)
             if s == "idle" and not self.srv["cloud"]:
                 self._log_talk("")
+            if self.cutin and bool(self.srv["cloud"]) != self.talking:
+                self.talking = bool(self.srv["cloud"])
+                self.cutin.ask({"talking": self.talking})
+                now = time.monotonic()
+                self.room_talk = [t for t in self.room_talk if now - t < 180]
+                if self.talking and len(self.room_talk) >= 3:
+                    self._in_company("people were talking here before it")
+                elif self.talking:
+                    self.cutin.ask({"company": now < self.company_until})
             if s == "listening" and self.srv["cloud"]:
                 self.heard, self.drop_reply_until = "", 0.0       # a new request begins
                 self.skill_done_for = ""
@@ -542,6 +558,7 @@ class Device:
             elif s == "speaking":
                 self.thinking = self.tool_pending = False
                 self.has_spoken = True
+                self.answers += 1
             elif s == "idle":
                 self.thinking = False                 # a pending tool keeps the fillers going
                 if not self.srv["cloud"]:
@@ -595,11 +612,11 @@ class Device:
         elif t == "line":
             self.trail.note("line", up=bool(m.get("up")), **({"away_s": m["away_s"]} if "away_s" in m else {}))
         elif t == "cut":
-            cut = self.cut
-            if cut and cut.get("held") and cut["id"] == m.get("id"):
-                cut["answered"], cut["real"] = True, m.get("real")
-                if m.get("real") is True:
-                    await self._spoke(cut, "the cloud heard a person", told=True)
+            theirs = self.unsure.pop(m.get("id"), None)
+            if theirs and m.get("real") is True:
+                await self._they_meant_her(theirs)
+            elif self.left and self.left["id"] == m.get("id") and m.get("real") is False:
+                self._take_up(self.left)              # nobody wanted anything of her: the rest of her sentence
         elif t == "listening":
             log.info("follow-up window open for %.1f s", float(m.get("until_s") or 0))
         elif t == "turn.done":
@@ -607,7 +624,7 @@ class Device:
                 log.info("turn done: server latency %s ms", m["latency_ms"])
         elif t == "transcript.in":
             log.debug("%s %s", t, m.get("text"))
-            self.cut = None                           # somebody did speak: the old answer is done with
+            self.cut = self.left = None               # somebody did speak: the old answer is done with
             if m.get("typed"):
                 # our own "say this line" request, echoed: from here on the audio is the
                 # announcement, so stop throwing reply audio away
@@ -626,6 +643,8 @@ class Device:
                         self.playback.flush()         # cut a "Sorry" that already started
                         self.reply_until = 0.0
                     asyncio.create_task(self._maybe_skill())
+        elif t == "others":
+            self._in_company("the cloud says that some words weren't for her")
         elif t == "job":
             self.job_running = m.get("running") is True   # ANVE Box K7: the light's working layer
         elif t == "offer":
@@ -1077,6 +1096,8 @@ class Device:
             # nearly her name: kept only if a talk follows within seconds (talklog.py)
             self.trail.note("wake_near", score=round(float(d.get("score") or 0), 2), model=d.get("model"), ms=d["ms"],
                             text=str(d.get("text") or "")[:80])
+        if not (d["wake"] or anywhere or self.srv.get("cloud") or self._media_on()) and len(str(d.get("text") or "").split()) >= 3:
+            self.room_talk = [*self.room_talk[-9:], time.monotonic()]   # people talk here, and not to her
         # what the room said stays out of the journal unless someone asks for DEBUG
         log.debug("spotter: %.1f s segment, %d ms, wake=%s barge=%s vetoed=%s heard %r",
                   len(pcm) / 32000, d["ms"], d["wake"], d["barge"], d["vetoed"], d["text"][:80])
@@ -1116,7 +1137,7 @@ class Device:
             self.stats["wakes"] += 1
             if self.cut and self.cut.get("held"):
                 self.trail.note("spoke", id=self.cut["id"], why="wake")
-            self.cut = None                           # her name settles it: the paused answer is done with
+            self.cut = self.left = None               # her name settles it: the paused answer is done with
             self.trail.note("wake", score=round(float(d["score"]), 2), ms=d["ms"], by="voice" if by_voice else "words",
                             over_her=speaking, text=str(d.get("text") or "")[:80])
             if self.body:
@@ -1215,27 +1236,67 @@ class Device:
                 asyncio.create_task(self._stop_in(said))
             return
         if self.trail.on:
-            self.trail.note({"stop": "sure", "lower": "lower", "back": "back"}.get(str(do), "listener"), ago=word.get("ago"),
-                            may=self._may_cut_in(), **(word.get("n") or {}))
-        if do == "stop" and self._media_loud():
+            self.trail.note({"stop": "sure", "lower": "lower", "back": "back", "somebody": "somebody", "other": "other"}.get(str(do), "listener"),
+                            ago=word.get("ago"), may=self._may_cut_in(), **({"why": word["why"], "like": word.get("like")} if "why" in word else {}),
+                            **(word.get("n") or {}))
+        if do in ("stop", "other") and self._media_loud():
             return                                           # over our own music: their sentence comes in a moment
         if do == "stop" and self._may_cut_in():
             self.heard_by = word.get("n") or {}
             self.doubt, self.kept_back = 0.0, []
             await self._cut_in(float(word.get("ago") or 0.5), base64.b64decode(word.get("words") or ""),
-                               base64.b64decode(word.get("hers") or ""))
-        elif do == "lower" and self._may_cut_in():
-            self.doubt = time.monotonic()
-            await self.playback.lower(True)
-            asyncio.create_task(self._not_for_long())
-        elif do == "lower" and self.streaming and time.monotonic() - self.reply_until < 0.35:
-            self.doubt = time.monotonic()                      # her last word is just over
+                               base64.b64decode(word.get("hers") or ""), str(word.get("why") or ""))
         elif do == "stop" and self.doubt and self.streaming:
             await self._late(base64.b64decode(word.get("words") or ""))
-        else:
-            if do == "back":
-                self.doubt = 0.0
-            await self.playback.lower(False)
+        elif do == "other" and self._may_cut_in():
+            asyncio.create_task(self._somebody_else(base64.b64decode(word.get("words") or ""), base64.b64decode(word.get("hers") or ""),
+                                                    self.index))
+        elif do in ("lower", "somebody") and self._may_cut_in():
+            self.doubt = time.monotonic()                      # she talks on, as loud as before
+        elif do == "lower" and self.streaming and time.monotonic() - self.reply_until < 0.35:
+            self.doubt = time.monotonic()                      # her last word is just over
+        elif do in ("back", "other"):
+            self.doubt = 0.0
+
+    async def _somebody_else(self, words: bytes, hers: bytes, after: int):
+        """Somebody spoke over her, and it isn't the voice she is talking with. That one may stop her just by speaking;
+        anybody else says her name or "ruko" (the owner's rule, 27 Dec 2026). She talks on meanwhile. ANVE Box is asked
+        too, without a hurry: was it a person, and were the words for her? The voice may have been known wrongly."""
+        try:
+            d = await asyncio.get_running_loop().run_in_executor(self.pool, self.spotter.over_her, words)
+        except Exception:                                      # noqa: BLE001
+            log.exception("what somebody else said could not be read")
+            d = {"wake": False, "stop": "", "ms": 0}
+        self.trail.note("other_said", wake=d["wake"], stop=d["stop"], text=str(d.get("text") or "")[:80], ms=d["ms"], s=round(len(words) / 32000, 1))
+        if not self._may_cut_in():
+            return
+        theirs = {"words": words, "after": after, "at": time.monotonic(), "answer": self.answers}
+        if d["wake"] or d["stop"]:
+            log.info("somebody else calls her (%s)", d["stop"] or "her name")
+            await self._they_meant_her(theirs)
+        elif getattr(self.client, "cuts", False) and hasattr(self.client, "another"):
+            n = self.client.another()
+            self.unsure = {**dict(list(self.unsure.items())[-3:]), n: theirs}
+            await self.client.send({"type": "cut", "id": n, "unsure": True, "words": base64.b64encode(words).decode(),
+                                    "hers": base64.b64encode(hers).decode()})
+
+    COMPANY_S = 600.0
+
+    def _in_company(self, how: str):
+        """Other people are in the room. For the next ten minutes only the voice she is talking with stops her just by
+        speaking (cutin.Sure); while nobody else is there it is quicker to believe whoever speaks."""
+        if time.monotonic() > self.company_until:
+            log.info("in company (%s): whose voice it is counts for %.0f minutes", how, self.COMPANY_S / 60)
+            self.trail.note("company", how=how)
+        self.company_until = time.monotonic() + self.COMPANY_S
+        if self.cutin:
+            self.cutin.ask({"company": True})
+
+    async def _they_meant_her(self, theirs: dict):
+        """What somebody else said was for her after all: she stops, if she is still in that answer."""
+        if not self._may_cut_in() or theirs["answer"] != self.answers or time.monotonic() - theirs["at"] > 6:
+            return
+        await self._cut_in(time.monotonic() - theirs["at"], theirs["words"], b"", "somebody else, and it was for her", theirs["after"])
 
     async def _over_music(self):
         """Somebody near speaks while our own music plays: is it for ANVE? What they say comes from the listener
@@ -1315,19 +1376,13 @@ class Device:
         log.info("somebody began as the answer ended: their words from the first one (%.1f s)", len(words) / 32000)
         for i in range(0, len(words) - FRAME * 2 + 1, FRAME * 2):
             await self.client.send_audio(words[i:i + FRAME * 2])
-        await self.playback.lower(False)
 
-    async def _not_for_long(self):
-        """Her voice never stays down: the listener decides within half a second."""
-        await asyncio.sleep(1.5)
-        await self.playback.lower(False)
-
-    async def _cut_in(self, ago: float, words: bytes = b"", hers: bytes = b""):
+    async def _cut_in(self, ago: float, words: bytes = b"", hers: bytes = b"", why: str = "", after: int | None = None):
         """A person has begun to speak over her answer, `ago` seconds ago: she stops, and the same talk goes on
         with their words from the first one, just as after a "Hey ANVE" inside a talk, only without the chime.
-        With a cloud that helps to make sure (ANVE Box D280) she only pauses first: see `_pause`."""
+        With ANVE Box, which leaves it to this speaker (D280), nothing of her answer is lost by it: see `_pause`."""
         if getattr(self.client, "cuts", False):
-            await self._pause(ago, words, hers)
+            await self._pause(ago, words, why, after)
             return
         self.stats["cut_ins"] += 1
         log.info("somebody speaks over the answer (since %.2f s): stopping", ago)
@@ -1454,52 +1509,52 @@ class Device:
         except OSError:
             pass                                               # kept for this run only
 
-    # ---------- ...with a cloud that helps to make sure (ANVE Box, D280) ----------
+    # ---------- ...with ANVE Box, which leaves it to this speaker (D280, D314) ----------
 
-    PAUSE_S = 3.8                      # she is never silent for nothing longer than this (the cloud answers within 3.2 s)
+    LISTENS_S = 1.0                    # she is silent this long at most for a sound that wasn't speech
+    WORDS_S, NO_WORDS_S = 2.4, 1.2     # after the last sound of somebody who spoke: their words come within 2.1 s nine times of ten
 
-    async def _pause(self, ago: float, words: bytes, hers: bytes):
-        """The listener thinks somebody began to speak over her. It is often right, and sometimes it is what is
-        left of her own voice (23 Dec 2026: 120 of 234 answers stopped, most of them for nothing). Until now those
-        "words" went to ANVE Box at once, the live AI took them for a person, cancelled her sentence and began a
-        new answer without the rest. Now she only pauses: the rest of her answer is kept, nothing of the room
-        goes out, and `_decide` finds out which it was."""
+    async def _pause(self, ago: float, words: bytes, why: str = "", after: int | None = None):
+        """The listener is certain: somebody speaks over her, and may. She is silent at once, and the rest of her answer
+        is kept until their words, or a new answer, have really come. (Until 27 Dec 2026 it was thrown away as soon as a
+        voice was heard: 87 answers in 52 minutes of her speaking ended in the middle of a sentence, and nobody had said
+        anything to her.)"""
         self.stats["cut_ins"] += 1
+        self.left = None
         self.cut = cut = {"id": self.client.hold(), "rest": self.playback.cut(), "words": words, "held": True,
-                          "at": time.monotonic(), "from": self.index, "answered": False, "real": None}
+                          "at": time.monotonic(), "from": self.index if after is None else after}
         self.reply_until = 0.0
-        self.trail.note("pause", id=cut["id"], ago=ago, volume=self.cfg["audio"]["speaker_volume"], voice_db=self.voice_db,
+        self.trail.note("pause", id=cut["id"], ago=round(ago, 2), why=why, volume=self.cfg["audio"]["speaker_volume"], voice_db=self.voice_db,
                         her_words=self.her_text[-160:], rest_s=round(len(cut["rest"]) / 48000, 1),
                         **{k: v for k, v in self.heard_by.items() if k not in ("p",)}, p=self.heard_by.get("p"))
         self.trail.clip("pause", id=cut["id"])
-        log.info("somebody may be speaking over the answer (since %.2f s): pausing", ago)
+        log.info("somebody speaks over the answer (since %.2f s; %s): silent", ago, why)
         self.look()
-        # ANVE Box listens to what was heard beside what she was saying, and says which it was (on_json, "cut")
-        asked = bool(words and hers) and await self.client.send(
-            {"type": "cut", "id": cut["id"], "words": base64.b64encode(words).decode(), "hers": base64.b64encode(hers).decode()})
-        cut["answered"] = cut["answered"] or not asked
-        asyncio.create_task(self._decide(cut))
+        if why.startswith(("speech", "the same voice", "probably the same voice", "somebody else")):
+            await self._spoke(cut, why)
+        else:
+            asyncio.create_task(self._decide(cut))
 
-    async def _decide(self, cut: dict, settle_s: float = 0.5, wait_s: float | None = None):
-        """A person, or nobody? Three can tell. This speaker: whoever spoke goes on speaking, now that she is
-        silent and the room is easy to hear. ANVE Box: it has listened to the moment itself (a single "ruko"
-        followed by silence can only be told that way). And her name, or the button (see there). Nobody: she
-        takes up her answer from half a second before the pause, and nothing of it is lost."""
+    async def _decide(self, cut: dict, settle_s: float = 0.5):
+        """Whose voice it was isn't known (it was too short, or nobody's is yet). Was it speech at all? Then it counts.
+        If not: do they go on, now that she is silent and the room is easy to hear? Nobody: she takes up her answer from
+        half a second before the pause, and the live AI never hears of it."""
+        if await asyncio.to_thread(self._spoken, cut["words"]):
+            await self._spoke(cut, "there was speech in it")
+            return
         await asyncio.sleep(settle_s)                          # her last words have left the room by then
-        end, heard = cut["at"] + (self.PAUSE_S if wait_s is None else wait_s), [self.voiced]
+        heard = self.voiced
         while self.cut is cut:
             if not self.srv.get("cloud"):                      # the talk is over
                 self.cut = None
                 return
-            heard = (heard + [self.voiced])[-13:]
-            if heard[-1] - heard[0] >= 5:                      # 0.2 s of speech in the last half second: they are talking
+            if self.voiced - heard >= 5:                       # 0.2 s of speech
                 await self._spoke(cut, "they went on speaking")
                 return
-            if (cut["answered"] and cut["real"] is False) or time.monotonic() >= end:
-                break
+            if time.monotonic() - cut["at"] >= self.LISTENS_S:
+                await self._go_on(cut)
+                return
             await asyncio.sleep(0.04)
-        if self.cut is cut:
-            await self._go_on(cut)
 
     async def _spoke(self, cut: dict, why: str, told: bool = False):
         """Somebody did speak over her: the same talk goes on with their words from the first one, as after a
@@ -1507,6 +1562,7 @@ class Device:
         if self.cut is not cut:
             return
         self.cut = None
+        self.left = left = {"id": cut["id"], "rest": cut["rest"] + self._soft(self.client.take_back()), "at": cut["at"], "why": why}
         self.trail.note("spoke", id=cut["id"], why=why, after_s=round(time.monotonic() - cut["at"], 2), told=told)
         log.info("somebody spoke over the answer (%s, %.1f s after she paused)", why, time.monotonic() - cut["at"])
         await self.client.send({"type": "wake", "word": "", "score": 1.0, "cut": cut["id"], "told": told})
@@ -1517,24 +1573,51 @@ class Device:
         self.streaming, self.wake_t = True, time.monotonic()
         self.segmenter.reset()
         self.look()
+        asyncio.create_task(self._or_nobody(left))
+
+    async def _or_nobody(self, left: dict):
+        """...and if no words come of it, and no answer, nobody had wanted anything: ANVE Box lets her go on with her
+        sentence, and she begins with what was kept of it here."""
+        voiced, last = self.voiced, time.monotonic()
+        wait = self.NO_WORDS_S if left["why"] == "they went on speaking" else self.WORDS_S
+        while self.left is left and self.srv.get("cloud"):
+            now = time.monotonic()
+            if self.voiced != voiced:
+                voiced, last = self.voiced, now
+            if now - left["at"] > 12.0:
+                self.left = None                               # the room talks on and on: it is too late for that sentence
+            elif now - last > wait:
+                self.trail.note("nobody", id=left["id"], after_s=round(now - left["at"], 2))
+                log.info("no words came of it: she goes on")
+                await self.client.send({"type": "cut", "id": left["id"], "nobody": True})
+                return
+            await asyncio.sleep(0.05)
 
     async def _go_on(self, cut: dict):
-        """Nobody had spoken: her answer goes on, with what came of it meanwhile."""
+        """Nobody had spoken: her answer goes on, with what came of it meanwhile. The live AI never heard of it."""
         self.cut = None
-        rest = cut["rest"] + self._soft(self.client.take_back())
-        silent = time.monotonic() - cut["at"]
-        self.trail.note("resume", id=cut["id"], silent_s=round(silent, 2), judged=cut["real"], rest_s=round(len(rest) / 48000, 1))
-        await self.client.send({"type": "cut", "id": cut["id"], "resumed": round(silent, 1)})
-        if not rest or self.playback.active:
-            self.look()
-            return
-        log.info("nobody had spoken: going on with the answer after %.1f s (%.1f s of it left)", silent, len(rest) / 48000)
+        await self.client.send({"type": "cut", "id": cut["id"], "resumed": round(time.monotonic() - cut["at"], 1)})
+        self._resume(cut, "nobody had spoken")
+
+    def _take_up(self, left: dict):
+        """The live AI goes on with the sentence it was stopped in: first what was kept of it here."""
+        self.left = None
+        if left["why"].startswith(("speech", "there was speech", "the same", "probably")):
+            self._in_company("somebody spoke, and it wasn't for her")
+        self._resume(left, "nobody had wanted anything of her")
+
+    def _resume(self, kept: dict, why: str):
+        rest = kept["rest"] + self._soft(self.client.take_back())
+        silent = time.monotonic() - kept["at"]
+        self.trail.note("resume", id=kept["id"], silent_s=round(silent, 2), why=why, rest_s=round(len(rest) / 48000, 1))
         now = time.monotonic()
         self.mistakes = [t for t in self.mistakes if now - t < 40] + [now]
         if len(self.mistakes) >= 2:                            # something is wrong with the listening just now
             self.deaf_until = now + 8.0
-        self.playback.play(rest)
-        self.reply_until = time.monotonic() + self.playback.remaining()
+        if rest and not self.playback.active:
+            log.info("%s: going on with the answer after %.1f s (%.1f s of it left)", why, silent, len(rest) / 48000)
+            self.playback.play(rest)
+            self.reply_until = time.monotonic() + self.playback.remaining()
         self.look()
 
     @staticmethod
@@ -1745,7 +1828,7 @@ class Device:
                 await self.media.duck()
             self.playback.play(tone(EARCONS["wake"]))
             self.chimed_at = time.monotonic()
-            self.cut = None                           # a paused answer is done with
+            self.cut = self.left = None               # a paused answer is done with
             await self.client.send({"type": "ptt.start"})
             self.send_from = press_index
             self.ptt = True

@@ -153,6 +153,11 @@ class BoxVoice:
         self._cut_n += 1
         return self._cut_n
 
+    def another(self) -> int:
+        """A number for a question to ANVE Box about somebody else's words, while she talks on."""
+        self._cut_n += 1
+        return self._cut_n
+
     async def _tell(self, obj: dict) -> bool:
         talk = self.talk
         if talk is None or talk.ended is not None or not hasattr(talk, "tell"):
@@ -176,10 +181,12 @@ class BoxVoice:
             self._turn_t = 0.0
             if self.cuts and not told:
                 # D280: the cloud no longer stops her by itself, so it is told, whichever way the person cut
-                # in (the listener, "Hey ANVE", the button). cut: the moment's number, if it has one already.
+                # in (the listener, "Hey ANVE", the button). cut: the moment's number, if it has one already;
+                # without one she was called, and waits for what they want instead of going on (D314).
+                called = {} if cut is not None else {"called": True}
                 if cut is None:
                     self._cut_n += 1
-                await self._tell({"type": "cut", "id": cut if cut is not None else self._cut_n, "real": True})
+                await self._tell({"type": "cut", "id": cut if cut is not None else self._cut_n, "real": True, **called})
             await self._say_state("listening")
             return
         self._q.clear()
@@ -428,8 +435,12 @@ class BoxVoice:
             # made, or no longer: the light's slow working layer over the listening glow
             await self._emit({"type": "job", "running": ev.get("running") is True})
         elif t == "cut":
-            # D280: the cloud has listened to what this speaker heard when it paused her: a person, or nobody
+            # D314: nobody wanted anything of her, and she goes on (real: false); or what somebody else said was for
+            # her after all (real: true)
             await self._emit({"type": "cut", "id": ev.get("id"), "real": ev.get("real")})
+        elif t == "others":
+            # D314: what was said just now wasn't meant for ANVE: other people are in the room
+            await self._emit({"type": "others"})
         elif t == "clip":
             # D282: the person said that something was wrong: the sound of the last seconds is kept
             await self._emit({"type": "clip", "before": ev.get("before"), "after": ev.get("after")})

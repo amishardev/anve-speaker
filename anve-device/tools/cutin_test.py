@@ -116,6 +116,40 @@ def test_follow(x, h):
     check("a speaker that is off changes nothing", abs(gone(before, after, 5, 20)) < 1.0)
 
 
+def test_peaks(x, h, other):
+    print("the peaks the microphone cuts off")
+    from anve_device.peaks import COMES, SHOULD
+    y = played(x, h)
+    y *= 2.2 / np.percentile(np.abs(y), 99.8)                 # as loud as on the owner's box at 95 %: twice what it can take
+    noise = np.random.default_rng(3).standard_normal(len(x)) * 10 ** (-52 / 20)
+
+    def heard(z):
+        return np.sign(z) * np.interp(np.abs(z), SHOULD, COMES) + noise
+    net = str(Path(C.__file__).with_name("cutin.npz"))
+
+    def listen(mic, peaks):
+        kind = type("L", (C.Listener,), {"PEAKS": peaks})
+        e, got = kind(C.Net(net), clock=False, soft=True), []
+        for i in range(0, len(x) - 959, 960):
+            if e.feed(mic[i:i + 960] * 32767, x[i:i + 960] * 32767) == "stop":
+                got.append(round(i / 48000, 2))
+        return float(np.median(e.took[-500:])), got, e
+    before, _, _ = listen(heard(y), False)
+    after, alone, e = listen(heard(y), True)
+    check("put back, much more of her voice can be taken away", after > before + 4, f"{before:.1f} dB without, {after:.1f} with")
+    check("...and she is never stopped by herself", alone == [], str(alone))
+    at = 14.0
+    o = other[:int(2.5 * 48000)] * 0.1 / np.std(other[np.abs(other) > 0.01])         # a person at -20 dBFS, she far above
+    z = y.copy()
+    z[int(at * 48000):int(at * 48000) + len(o)] += o
+    _, got, _ = listen(heard(z), True)
+    check("a person is heard over her all the same", any(at < t < at + 1.5 for t in got) and not any(t < at for t in got), str(got))
+    # what the microphone can take is left alone
+    soft = y * 0.25
+    _, _, e = listen(np.clip(soft, -1, 1) + noise, True)
+    check("a voice it can take is left as it is", e.peaks.lost == 0.0)
+
+
 def test_first():
     print("the sound programs go first")
     from anve_device import first as F
@@ -240,7 +274,7 @@ def test_listener(x, h, other):
     e, got = C.Listener(C.Net(net), clock=False), []
     for i in range(0, len(x) - 959, 960):
         w = e.feed(lost_cause[i:i + 960] * 32767, x[i:i + 960] * 32767)
-        if w in ("lower", "stop"):
+        if w == "stop":
             got.append((w, round(i / 48000, 2)))
     check("nothing of her can be taken away: her voice is left alone", np.median(e.took) < 4 and not got,
           f"{np.median(e.took):.0f} dB, {got[:5]}")
@@ -347,19 +381,14 @@ async def test_speaker_side():
         print(f"  (left out here: {e})")
         return
     did = []
-
-    class Quiet(Playback):
-        async def lower(self, on):
-            self.low = on
-            did.append(("lower", on))
-    p = Quiet("nowhere")
+    p = Playback("nowhere")
 
     async def client_send(m):
         did.append(("send", m["type"]))
         return True
     d = types.SimpleNamespace(playback=p, reply_until=time.monotonic() + 9, srv={"cloud": 1, "s": "speaking"}, muted=False, ptt=False,
                               recording=False, meeting=None, _media_loud=lambda: False, stats={"cut_ins": 0}, index=160000, cut=None, voiced=100, doubt=0.0, kept_back=[],
-                              mistakes=[], deaf_until=0.0,
+                              mistakes=[], deaf_until=0.0, left=None, unsure={}, answers=1, company_until=0.0, room_talk=[], talking=True, cutin=None,
                               send_from=None, streaming=False, wake_t=0.0, segmenter=types.SimpleNamespace(reset=lambda: None), look=lambda: None,
                               client=types.SimpleNamespace(send=client_send, take_back=lambda: b"\x05\x00" * 2400))
     sent = []
@@ -371,14 +400,15 @@ async def test_speaker_side():
         return True
     d.client.send_audio, d._spoken = send_audio, lambda words: words[:2] == b"\x07\x00"
     d.voice_db, d.too_loud = 0.0, False
-    for name in ("_may_cut_in", "on_cut_in", "_cut_in", "_carry_on", "_not_for_long", "_late", "_soft"):
+    for name in ("_may_cut_in", "on_cut_in", "_cut_in", "_carry_on", "_late", "_soft"):
         setattr(d, name, getattr(Device, name).__get__(d))
     answer = (np.arange(24000 * 4) % 3000).astype("<i2").tobytes()
     p.play(answer)
     await d.on_cut_in({"do": "lower"})
+    await d.on_cut_in({"do": "somebody"})
+    check("somebody seems to speak: she talks on, as loud as before, and nothing is sent", p.active and did == [] and d.doubt, str(did))
     await d.on_cut_in({"do": "back"})
-    check("lower, then back: her voice goes down and up, nothing is sent", did == [("lower", True), ("lower", False)], str(did))
-    did.clear()
+    check("...and it was nothing", p.active and did == [] and not d.doubt)
     carry = Device._carry_on
     d._carry_on = lambda cut: carry(d, cut, 0.3, 0.05)
     await d.on_cut_in({"do": "stop", "ago": 0.5})
@@ -505,95 +535,206 @@ async def test_speaker_side():
     check("no limit wanted: none is set", d.media.music_max == 0.0)
     d.media, d.voice_db = usual_media, 0.0
 
-    print("...with a cloud that helps to make sure (ANVE Box D280)")
+    print("...with ANVE Box: nothing of her sentence is lost (D314)")
     told, kept = [], [b"\x05\x00" * 2400]
 
     async def cloud_send(m):
         told.append(m)
+        if m["type"] == "wake":
+            kept.clear()                                      # what comes after this is kept apart (boxvoice._open)
         return True
 
     def take_back():
         rest, kept[:] = b"".join(kept), []
         return rest
     numbers = iter(range(1, 99))
+    asked = []
     d.client = types.SimpleNamespace(send=cloud_send, send_audio=send_audio, take_back=take_back, cuts=True,
-                                     hold=lambda: next(numbers))
-    d.muted, d.mistakes, d.deaf_until, d.cut = False, [], 0.0, None
-    for name in ("_pause", "_decide", "_spoke", "_go_on"):
+                                     hold=lambda: next(numbers), another=lambda: next(numbers))
+    d.cutin = types.SimpleNamespace(ask=asked.append)
+    for name in ("_pause", "_decide", "_spoke", "_go_on", "_or_nobody", "_take_up", "_resume", "_somebody_else", "_they_meant_her", "_in_company"):
         setattr(d, name, getattr(Device, name).__get__(d))
+    for name in ("COMPANY_S", "LISTENS_S", "WORDS_S", "NO_WORDS_S"):
+        setattr(d, name, getattr(Device, name))
+    d.LISTENS_S, d.WORDS_S, d.NO_WORDS_S = 0.4, 0.6, 0.3      # everything a little quicker than in a room
     decide = Device._decide
-    d._decide = lambda cut: decide(d, cut, 0.05, 0.5)        # her echo is gone after 0.05 s; she waits 0.5 s at most
-    clip = base64.b64encode(b"\x07\x00" * 6400).decode()
+    d._decide = lambda cut: decide(d, cut, 0.05)              # her echo is gone after 0.05 s
+    on_json, on_audio = Device.on_json.__get__(d), Device.on_audio.__get__(d)
+    d.app, d.offers, d.media, d.holding, d.held, d.drop_reply_until = None, types.SimpleNamespace(person_starts=lambda: False, anve_said=lambda t: None), None, False, [], 0.0
+    d.heard, d.anve_asked, d.has_spoken = "", False, True
+    d.pool = None
+    read = {"wake": False, "stop": "", "text": "rahul chalo", "ms": 1}
+    d.spotter = types.SimpleNamespace(over_her=lambda words: dict(read))
+    speech = base64.b64encode(b"\x07\x00" * 6400).decode()     # 0.4 s with speech in it, as `_spoken` here sees it
+    noise = base64.b64encode(b"\x01\x00" * 6400).decode()
 
-    def again():
+    def again(**more):
         p.flush()
         p.play(answer)
-        d.reply_until, d.streaming, d.send_from, d.cut = time.monotonic() + 9, False, None, None
-        d.mistakes, d.deaf_until, d.srv = [], 0.0, {"cloud": 1, "s": "speaking"}
-        told.clear(); sent.clear()
+        d.reply_until, d.streaming, d.send_from, d.cut, d.left, d.unsure = time.monotonic() + 9, False, None, None, None, {}
+        d.mistakes, d.deaf_until, d.srv, d.muted, d.company_until = [], 0.0, {"cloud": 1, "s": "speaking"}, False, 0.0
+        told.clear(), sent.clear(), asked.clear()
         kept[:] = [b"\x05\x00" * 2400]
+        for k, v in more.items():
+            setattr(d, k, v)
+
+    def says(m):
+        return [x for x in told if all(x.get(k) == v for k, v in m.items())]
     again()
-    await d.on_cut_in({"do": "stop", "ago": 0.5, "words": clip, "hers": clip})
-    check("stop: she pauses, both recordings go to the cloud, and nothing of the room goes out",
-          not p.active and d.cut["held"] and not d.streaming and sent == []
-          and told == [{"type": "cut", "id": 1, "words": clip, "hers": clip}], str([m.get("type") for m in told]))
+    at = d.index
+    await d.on_cut_in({"do": "stop", "ago": 0.6, "words": speech, "hers": speech, "why": "speech"})
+    number = d.left["id"]
+    check("the listener is certain: she is silent, the cloud is told, and their words go to ANVE whole, then all the room has heard since",
+          not p.active and d.cut is None and len(sent) == 10 and d.send_from == at and d.streaming
+          and told == [{"type": "wake", "word": "", "score": 1.0, "cut": number, "told": False}], str(told))
     check("...and she cannot be \"interrupted\" again while she is silent", not d._may_cut_in())
-    await asyncio.sleep(0.7)
-    check("no answer from the cloud and nobody speaking: she goes on, with what came meanwhile, and says so",
-          p.active and d.cut is None and p._queued >= len(answer) - 100 and told[-1]["type"] == "cut" and "resumed" in told[-1]
-          and sent == [], str(told[-1]))
+    check("...but the rest of her answer is kept, with what had come of it meanwhile", len(d.left["rest"]) >= len(answer) - 100 + 4800)
+    await on_json({"type": "transcript.in", "text": "ruko"})
+    await asyncio.sleep(0.8)
+    check("their words come: that answer is done with", d.left is None and not p.active and not says({"nobody": True}))
     again()
-    on_json = Device.on_json.__get__(d)
-    d.app = None
-    await d.on_cut_in({"do": "stop", "ago": 0.5, "words": clip, "hers": clip})
-    await on_json({"type": "cut", "id": d.cut["id"], "real": False})
+    await d.on_cut_in({"do": "stop", "ago": 0.6, "words": speech, "hers": speech, "why": "speech"})
+    await on_audio(b"\x09\x00" * 2400)
+    check("she answers before their words are written: the old answer is done with too", d.left is None and p._queued == 4800, str(p._queued))
+    again()
+    await d.on_cut_in({"do": "stop", "ago": 0.6, "words": speech, "hers": speech, "why": "the same voice (0.41 after 0.8 s)"})
+    number = d.left["id"]
+    await asyncio.sleep(0.3)
+    d.voiced += 3                                             # they still speak
+    await asyncio.sleep(0.45)
+    check("while they speak nobody is given up", not says({"nobody": True}) and d.left is not None)
+    await asyncio.sleep(0.45)
+    check("no words, no answer, and silence: the cloud is told that nobody wanted anything", says({"nobody": True}) == [{"type": "cut", "id": number, "nobody": True}], str(told))
+    kept[:] = [b"\x06\x00" * 1200]                            # the last of her voice, on its way when she was stopped
+    await on_json({"type": "cut", "id": number + 1, "real": False})
+    check("an answer about another moment changes nothing", d.left is not None and not p.active)
+    await on_json({"type": "cut", "id": number, "real": False})
+    check("...and she goes on with the rest of her sentence, from where she was stopped",
+          d.left is None and p.active and p._queued >= len(answer) - 100 + 4800 + 2400, str(p._queued))
+    check("...which says that other people are in the room", asked[-1:] == [{"company": True}])
+    again()
+    await d.on_cut_in({"do": "stop", "ago": 0.6, "words": speech, "hers": speech, "why": "speech"})
+    await on_json({"type": "cut", "id": d.left["id"], "real": False})
+    check("the cloud finds that the words were for somebody else: she goes on at once", d.left is None and p.active)
+    again()
+    await d.on_cut_in({"do": "stop", "ago": 0.6, "words": noise, "hers": noise, "why": "she had finished"})
     await asyncio.sleep(0.15)
-    check("the cloud heard nobody: she goes on at once", p.active and d.cut is None and "resumed" in told[-1])
+    check("nobody knows yet whether it was speech: she waits, and nothing of the room goes out", d.cut and not p.active and sent == [] and told == [])
+    await asyncio.sleep(0.5)
+    check("...and it wasn't: she goes on, nothing is lost, and the live AI never heard of it",
+          p.active and p._queued >= len(answer) - 100 + 4800 and [m.get("resumed") is not None for m in told] == [True] and sent == [], str(told))
     again()
-    await d.on_cut_in({"do": "stop", "ago": 0.5, "words": clip, "hers": clip})
-    number, at = d.cut["id"], d.index
-    await on_json({"type": "cut", "id": number - 1, "real": True})
-    check("an answer about an earlier pause changes nothing", d.cut is not None and d.cut["held"])
-    await on_json({"type": "cut", "id": number, "real": True})
-    check("the cloud heard a person: she stays silent, their words go to ANVE whole, then all the room has heard since",
-          d.cut is None and not p.active and len(sent) == 10 and d.send_from == at and d.streaming
-          and told[-1] == {"type": "wake", "word": "", "score": 1.0, "cut": number, "told": True}, str(told[-1]))
-    await asyncio.sleep(0.7)
-    check("...and the old answer never comes back", not p.active)
-    again()
-    await d.on_cut_in({"do": "stop", "ago": 0.5, "words": clip, "hers": clip})
-    number = d.cut["id"]
+    await d.on_cut_in({"do": "stop", "ago": 0.6, "words": noise, "hers": noise, "why": "no talk is on"})
+    await asyncio.sleep(0.2)
+    d.voiced += 6
     await asyncio.sleep(0.1)
-    d.voiced += 6                                             # they go on speaking, now that she is silent
-    await asyncio.sleep(0.15)
-    check("somebody goes on speaking: the speaker knows by itself, and tells the cloud",
-          d.cut is None and not p.active and len(sent) == 10 and d.streaming
-          and told[-1] == {"type": "wake", "word": "", "score": 1.0, "cut": number, "told": False}, str(told[-1]))
+    check("they go on speaking, now that she is silent: it was a person after all", d.left is not None and len(sent) == 10 and says({"type": "wake"}) != [], str(told))
     again()
-    await d.on_cut_in({"do": "stop", "ago": 0.5, "words": clip, "hers": clip})
-    cut = d.cut
-    await on_json({"type": "stop_audio"})                     # the cloud's "interrupted" came before its answer
-    check("the cloud stopped her for good before it said why: the same", d.cut is None and len(sent) == 10 and told[-1]["told"] is True)
-    await on_json({"type": "cut", "id": cut["id"], "real": True})
-    check("...and its answer afterwards does nothing more", len(sent) == 10)
-    again()
-    await d.on_cut_in({"do": "stop", "ago": 0.5, "words": clip, "hers": clip})
-    d.cut = None                                              # "Hey ANVE", or the button, in the pause
-    await asyncio.sleep(0.7)
-    check("her name in the pause: the old answer is done with", not p.active and "resumed" not in told[-1])
+    await d.on_cut_in({"do": "stop", "ago": 0.6, "words": noise, "hers": noise, "why": "she had finished"})
+    d.srv = {"cloud": 0, "s": "idle"}                         # the talk ends in the pause
+    await asyncio.sleep(0.6)
+    check("the talk ended in the pause: nothing more is played or said", d.cut is None and not p.active and told == [])
     again()
     for _ in range(2):
         d.reply_until = time.monotonic() + 9
-        await d.on_cut_in({"do": "stop", "ago": 0.5, "words": clip, "hers": clip})
-        await asyncio.sleep(0.7)
-    check("twice for nothing in one answer: she speaks on, and is not paused for some seconds",
+        await d.on_cut_in({"do": "stop", "ago": 0.6, "words": noise, "hers": noise, "why": ""})
+        await asyncio.sleep(0.6)
+    check("twice for nothing in one answer: she talks on, and is not stopped for some seconds",
           p.active and not d._may_cut_in() and d.deaf_until > time.monotonic() + 5)
     again()
-    await d.on_cut_in({"do": "stop", "ago": 0.5})
-    check("a stop without recordings: the cloud isn't asked, the speaker decides alone", d.cut["answered"] and told == [])
-    d.srv = {"cloud": 0, "s": "idle"}                         # the talk ends in the pause
-    await asyncio.sleep(0.2)
-    check("the talk ended in the pause: nothing more is played or said", d.cut is None and not p.active and told == [])
+    await d.on_cut_in({"do": "stop", "ago": 0.6, "words": speech, "hers": speech, "why": "speech"})
+    d.left["at"] -= 20
+    await asyncio.sleep(0.1)
+    check("a room that talks on and on: that sentence is given up", d.left is None and not says({"nobody": True}))
+
+    print("...and who may stop her")
+    again()
+    await d.on_cut_in({"do": "other", "ago": 1.5, "words": speech, "hers": speech, "why": "another voice (0.05)"})
+    await asyncio.sleep(0.1)
+    question = says({"type": "cut", "unsure": True})
+    check("another voice: she talks on, and the cloud is asked meanwhile", p.active and d.cut is None and len(question) == 1 and question[0]["words"] == speech, str(told)[:90])
+    await on_json({"type": "cut", "id": question[0]["id"], "real": False})
+    check("...it wasn't for her: nothing happens", p.active and d.left is None)
+    again()
+    await d.on_cut_in({"do": "other", "ago": 1.5, "words": speech, "hers": speech, "why": "another voice (0.05)"})
+    await asyncio.sleep(0.1)
+    d.index += 9999
+    await on_json({"type": "cut", "id": says({"unsure": True})[0]["id"], "real": True})
+    check("...it was for her after all: she stops, and hears it from its first word to now",
+          not p.active and len(sent) == 10 and d.send_from == d.index - 9999 and says({"type": "wake"}) != [])
+    again()
+    await d.on_cut_in({"do": "other", "ago": 1.5, "words": speech, "hers": speech, "why": "another voice (0.05)"})
+    await asyncio.sleep(0.1)
+    d.answers += 1
+    await on_json({"type": "cut", "id": says({"unsure": True})[0]["id"], "real": True})
+    check("...but she is in another answer by then: it is left alone", p.active and d.left is None)
+    for word in ({"stop": "ruko"}, {"wake": True}):
+        again()
+        kept_read = dict(read)
+        read.update(word)
+        await d.on_cut_in({"do": "other", "ago": 1.5, "words": speech, "hers": speech, "why": "another voice (0.05)"})
+        await asyncio.sleep(0.1)
+        check(f"another voice says {'\"ruko\"' if 'stop' in word else 'her name'}: she stops", not p.active and says({"type": "wake"}) != [] and not says({"unsure": True}))
+        read.clear()
+        read.update(kept_read)
+    again()
+    await on_json({"type": "others"})
+    check("the cloud says that words were for somebody else: the listener looks closer", asked == [{"company": True}] and d.company_until > time.monotonic() + 500)
+    p.flush()
+
+
+def test_who():
+    print("may this one stop her?")
+    from anve_device.whose import Suspicion
+
+    class Aside:
+        def do(self, what, must=False):
+            what()
+
+    class Whose:
+        net, people, says = 1, [1], 0.0
+
+        def like(self, x):
+            return self.says
+
+        def forget(self):
+            self.people = []
+
+        def asked(self, x):
+            return 0.0
+
+    class Speech:
+        most = 0.9
+
+        def of(self, x):
+            return self.most
+
+    def told(company, alike, speech, length, on=True, ends=None):
+        """What comes of somebody who speaks for `length` steps: (word, after how many steps)."""
+        sure = C.Sure(Whose(), Speech(), Aside())
+        sure.talk(on)
+        sure.company, sure.speech.most = company, speech
+        ears = types.SimpleNamespace(since=100, k=117, p=0.99, speaking=True, words=lambda since: b"\0\0" * 16000)
+        word = sure.feed("stop", ears)
+        while word is None and ears.k < 400:
+            ears.k += 1
+            ears.p = 0.99 if ears.k < 100 + length else 0.0
+            ears.speaking = ends is None or ears.k < ends
+            sure.whose.says = alike(ears.k - 100) if callable(alike) else alike
+            word = sure.feed(None, ears)
+        return (word[0], ears.k - 100) if word else None
+    check("alone with her: speech is enough, after half a second", told(False, 0.0, 0.9, 60) == ("stop", 25), str(told(False, 0.0, 0.9, 60)))
+    check("...also a word as short as \"ruko\"", told(False, 0.0, 0.4, 20) == ("stop", 25), str(told(False, 0.0, 0.4, 20)))
+    check("a noise is no speech: she talks on", told(False, 0.0, 0.1, 60)[0] == "back")
+    check("in company: the voice she is talking with stops her", told(True, 0.45, 0.9, 60) == ("stop", 25))
+    check("...which may take a second to be known", told(True, lambda k: 0.1 if k < 50 else 0.35, 0.9, 90) == ("stop", 55), str(told(True, lambda k: 0.1 if k < 50 else 0.35, 0.9, 90)))
+    check("another voice doesn't", told(True, 0.05, 0.9, 60)[0] == "other")
+    check("a voice that isn't quite clear counts once they have finished", told(True, 0.25, 0.9, 40) == ("stop", 55), str(told(True, 0.25, 0.9, 40)))
+    check("a noise in company is nothing either", told(True, 0.05, 0.1, 40)[0] == "back")
+    check("her answer ends meanwhile: nothing is left to protect", told(True, 0.05, 0.9, 60, ends=140) == ("stop", 40), str(told(True, 0.05, 0.9, 60, ends=140)))
+    check("no talk is on: the speaker decides", told(True, 0.05, 0.9, 60, on=False) == ("stop", 17))
+    s = Suspicion(0)
+    check("the last look is the whole sentence, after 2.3 s at most", [k for k in range(200) if s.looks is not None and s.feed(k, 1.0) is True][:1] == [115])
 
 
 def main():
@@ -604,8 +745,10 @@ def main():
     h = room()
     test_first()
     test_judge()
+    test_peaks(voice, h, np.interp(np.arange(0, len(other), 0.82), np.arange(len(other)), other))
     test_follow(voice, h)
     test_listener(voice, h, np.interp(np.arange(0, len(other), 0.82), np.arange(len(other)), other))
+    test_who()
     asyncio.run(test_speaker_side())
     print(f"{ok} of {total} passed")
     return 0 if ok == total else 1

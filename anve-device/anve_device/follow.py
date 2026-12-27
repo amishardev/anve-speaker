@@ -81,10 +81,12 @@ class Front:
     """48 kHz sound to 8 kHz: below 200 Hz removed, high pitches lifted. The same for both
     sides, so its own delay does not matter."""
 
+    LOWEST = 200
+
     def __init__(self):
         n = np.arange(121) - 60
         self.low = 2 * 3850 / 48000 * np.sinc(2 * 3850 / 48000 * n) * np.kaiser(121, 6.0)
-        w = 2 * np.pi * 200 / RATE                          # a gentle high-pass and the lift, as one short filter
+        w = 2 * np.pi * self.LOWEST / RATE                  # a gentle high-pass and the lift, as one short filter
         a = np.sin(w) / np.sqrt(2)
         b = np.array([1, -2, 1]) * (1 + np.cos(w)) / 2 / (1 + a)
         c1, c2 = -2 * np.cos(w) / (1 + a), (1 - a) / (1 + a)
@@ -102,6 +104,7 @@ class Front:
         self.a = np.concatenate([self.a, x])
         y = np.lib.stride_tricks.sliding_window_view(self.a, 121)[::6] @ self.low
         self.a = self.a[-120:]
+        self.plain = y                                      # the same not lifted (peaks.py)
         z = np.concatenate([self.b, y])
         self.b = z[-159:]
         return np.convolve(z, self.high, "valid")

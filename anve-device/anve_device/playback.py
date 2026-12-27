@@ -228,8 +228,6 @@ class Playback:
     RATE = 24000
     BPS = RATE * 2
     NODE = "anve-playback"
-    LOW = 0.56                                # her voice while somebody may be speaking: 5 dB softer. It was 16 dB until
-                                              # 23 Dec 2026: heard as a hole in her voice, and no better at telling them apart
 
     def __init__(self, sink: str, *, jitter_ms: int = 80, tail_ms: int = 300):
         self.sink = sink
@@ -243,8 +241,6 @@ class Playback:
         self._last_write = 0.0
         self._gen = 0
         self.level = 0.0                      # 0..1, of what is being played now
-        self.low = False                      # her voice is down for a moment
-        self._turning: asyncio.Task | None = None     # ...and the volume is being changed
         self._recent = bytearray()            # what was accepted since this answer began (see cut)
 
     def start(self):
@@ -272,33 +268,6 @@ class Playback:
             self._queued += len(pcm)
             self._q.put_nowait((self._gen, pcm))
 
-    async def lower(self, on: bool):
-        """Her voice down for a moment, or up again. The volume of the stream itself is changed, so it is
-        heard within about 50 ms, whatever is already on its way to the speaker."""
-        if on == self.low:
-            return
-        self.low = on
-        # not waited for: the listener's "stop" may be right behind it, and pw-cli hangs when the
-        # answer has just ended and its stream is gone (seen on the box, 22 Dec 2026)
-        if self._turning is None or self._turning.done():
-            self._turning = asyncio.create_task(self._turn())
-
-    async def _turn(self):
-        """Brings the stream's volume to what is wanted last."""
-        done = None
-        while done != self.low:
-            done, p = self.low, None
-            try:
-                p = await asyncio.create_subprocess_exec(
-                    "pw-cli", "s", self.NODE, "Props", "{ volume: %.2f }" % (self.LOW if done else 1.0),
-                    stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
-                await asyncio.wait_for(p.wait(), 1)
-            except Exception as e:                           # noqa: BLE001
-                if p and p.returncode is None:
-                    p.kill()
-                if self._proc is not None:                   # she is speaking: it should have worked
-                    log.warning("her volume could not be changed (%s)", type(e).__name__)
-
     def cut(self, back_s: float = 0.5) -> bytes:
         """Stop sound now, as `flush`, and give back what had not been heard yet, from `back_s`
         before that point: enough to go on from there if it turns out nobody had spoken."""
@@ -316,7 +285,6 @@ class Playback:
             self._q.get_nowait()
         self._play_until = 0.0
         self.level = 0.0
-        self.low = False                                     # the next stream starts at full volume
         self._recent.clear()
         p, self._proc = self._proc, None
         if p and p.returncode is None:
