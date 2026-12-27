@@ -542,6 +542,7 @@ class Device:
             if self.cutin and bool(self.srv["cloud"]) != self.talking:
                 self.talking = bool(self.srv["cloud"])
                 self.cutin.ask({"talking": self.talking})
+                self.cutin.ask({"reads": bool(getattr(self.client, "pauses", False))})
                 now = time.monotonic()
                 self.room_talk = [t for t in self.room_talk if now - t < 180]
                 if self.talking and len(self.room_talk) >= 3:

@@ -75,6 +75,9 @@ def _between() -> np.ndarray:
 _BETWEEN = _between()
 _WHERE = np.arange(TAPS) - (TAPS // 2 - 1)
 _BANDS = bands(FFT)
+HEARD = 12 * STEP           # samples that show whether it is her voice, or only a chime (240 ms)
+_WIDE = bands(HEARD)
+_FADE = np.hanning(HEARD)
 
 
 class Front:
@@ -328,8 +331,17 @@ class Follow:
         self.louder = float(g[j] * np.sqrt(d @ d) / np.sqrt(e[j] + 1e-12))
         return reach - j, float(g[j]), float(g[reach - 8:reach + 9].max())
 
+    def _voice(self) -> bool:
+        """Is it her voice, or only a chime? A chord repeats by itself, so it fits the room at many delays. (Until 27 Dec
+        2026 the sound the speaker starts with was taken for her: after a restart she was looked for 84 to 130 ms late, once
+        25, when she came 117 late, and nobody was heard over her first answers.) Her voice has nine or more of the fifteen
+        pitch bands within 30 dB of the strongest, 98 times in 100 within half a second; the speaker's own sounds have
+        eight at most."""
+        p = np.abs(rfft(self.ring[-HEARD:] * _FADE)) ** 2 @ _WIDE
+        return np.count_nonzero(p > p.max() * 1e-3) >= 9
+
     def _look_for_her(self, new: np.ndarray, x: np.ndarray):
-        speaking = np.mean(new[0] * new[0]) > 1e-6
+        speaking = np.mean(new[0] * new[0]) > 1e-6 and (self.found != "again" or self._voice())
         self.active += int(speaking)
         if self.found == "again" and speaking and self.active in (13, 18, 24, 32, 42, 55, 70):
             later, fit, _ = self._skipped(800)

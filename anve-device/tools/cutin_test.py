@@ -109,6 +109,13 @@ def test_follow(x, h):
     f, before, after = follow_alone(x, y, r)
     g = gone(before, after, 1.5, 3)
     check("with the room of the last talk it works within 1.5 s", g > 10 and f.log and f.log[0][1] == "the room of before", f"{g:.0f} dB")
+    from anve_device.playback import EARCONS, tone
+    chord = np.repeat(np.frombuffer(tone(EARCONS["start"], each=0.11, ring=0.55, gain=0.2), "<i2").astype(float) / 32768, 2)
+    z = np.concatenate([np.zeros(24000), chord, np.zeros(48000), x[:8 * 48000]])
+    f, before, after = follow_alone(z, played(z, h) + np.random.default_rng(1).standard_normal(len(z)) * 10 ** (-62 / 20), r)
+    begins = (24000 + len(chord) + 48000) / 48000
+    check("the sound the speaker starts with isn't taken for her: she is looked for once she speaks, and found where she is",
+          f.log and f.log[0][1] == "the room of before" and f.log[0][0] > begins and abs(f.log[0][2] + 12 - 90) < 6, str([(q[1], round(q[0], 1), round(q[2])) for q in f.log]))
     f, before, after = follow_alone(x, played(x, h, skip_at=9.0) + noise)
     g = gone(before, after, 12, 18)
     check("a skip of the speaker (20 ms) is noticed and followed", g > 12 and any(q[1] == "skipped" for q in f.log), f"{g:.0f} dB, {[(q[1], round(q[0], 1)) for q in f.log]}")
@@ -805,11 +812,11 @@ def test_who():
 
     asks = []
 
-    def told(company, alike, speech, length, on=True, ends=None):
+    def told(company, alike, speech, length, on=True, ends=None, reads=False):
         """What comes of somebody who speaks for `length` steps: (word, after how many steps)."""
         sure = C.Sure(Whose(), Speech(), Aside())
         sure.talk(on)
-        sure.company, sure.speech.most = company, speech
+        sure.company, sure.speech.most, sure.reads = company, speech, reads
         ears = types.SimpleNamespace(since=100, k=117, p=0.99, speaking=True, words=lambda since: b"\0\0" * 16000)
         word = sure.feed("stop", ears)
         asks.clear()
@@ -829,6 +836,9 @@ def test_who():
     check("...which may take a second to be known", told(True, lambda k: 0.1 if k < 50 else 0.35, 0.9, 90) == ("stop", 55), str(told(True, lambda k: 0.1 if k < 50 else 0.35, 0.9, 90)))
     check("another voice doesn't", told(True, 0.05, 0.9, 60)[0] == "other")
     check("...and while it isn't clear, it may be read (ANVE Box, D315)", asks and all(1.0 > at / 50 >= 0.5 or at in (55, 72) for at in asks), str(asks))
+    check("a voice only just like hers whom she talks with stops her", told(True, 0.35, 0.9, 60) == ("stop", 25))
+    check("...but not when the cloud reads what isn't clear: she talks on", told(True, 0.31, 0.9, 60, reads=True)[0] == "stop" and told(True, 0.31, 0.9, 60, reads=True)[1] > 50
+          and told(True, 0.45, 0.9, 60, reads=True) == ("stop", 25), str(told(True, 0.31, 0.9, 60, reads=True)))
     check("a voice that isn't quite clear counts once they have finished", told(True, 0.25, 0.9, 40) == ("stop", 55), str(told(True, 0.25, 0.9, 40)))
     check("a noise in company is nothing either", told(True, 0.05, 0.1, 40)[0] == "back")
     check("her answer ends meanwhile: nothing is left to protect", told(True, 0.05, 0.9, 60, ends=140) == ("stop", 40), str(told(True, 0.05, 0.9, 60, ends=140)))

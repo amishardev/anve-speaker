@@ -417,6 +417,9 @@ class Sure:
     #: ...and by how long they had spoken in all, once they have finished.
     AFTER = (0.7, 0.15), (1.2, 0.20), (99, 0.24)
     HINT = 0.3                                  # this much like speech somewhere in it: it isn't only a noise
+    #: ...and so much more alike when the cloud reads what isn't clear while she talks on (ANVE Box, D315). Of others 10 in
+    #: 100 pause her then instead of 17; of the ones she is talking with 84 instead of 90, and the rest are read.
+    READS = 0.05
 
     def __init__(self, whose=None, speech=None, aside=None):
         self.whose, self.speech, self.aside = whose or Whose(), speech or Speech(), aside or Aside()
@@ -426,6 +429,7 @@ class Sure:
         self.last: tuple = (None, None)         # how alike, and whether it is speech, at the last look
         self.on = False                         # a talk is on
         self.company = False                    # other people have been heard lately
+        self.reads = False                      # the cloud reads what isn't clear
 
     def talk(self, on: bool):
         """A talk begins, or is over: the voices of the one before are forgotten."""
@@ -452,7 +456,7 @@ class Sure:
             return next(line for upto, line in table if seconds <= upto)
         some = speech is None or speech > self.HINT
         if alike is not None:
-            if alike >= of(self.SAME):
+            if alike >= of(self.SAME) + (self.READS if self.reads else 0.0):
                 return "stop", f"the same voice ({alike:.2f} after {seconds:.1f} s)"
             if whole:
                 return ("stop", f"probably the same voice ({alike:.2f})") if alike >= of(self.AFTER) and some else \
@@ -656,6 +660,9 @@ def run(mic: str, speaker: str, net: str, state: str | None, keep: str | None, c
                         if "talk" in order:     # its knowledge is kept only while a talk is logged
                             recorder.live = 50 * 3600 if order["talk"] else 0
                             continue
+                        if "reads" in order:    # does the cloud of this talk read what isn't clear?
+                            sure.reads = bool(order["reads"])
+                            continue
                         if "talking" in order:  # a talk begins or is over: the voices of the last one are forgotten
                             sure.talk(bool(order["talking"]))
                             continue
@@ -825,7 +832,7 @@ class CutIn:
 
     def ask(self, order: dict):
         """An order: a clip, or whether a talk is logged; whether a talk is on, and whether other people are here."""
-        self.known.update({k: v for k, v in order.items() if k in ("talking", "company")})
+        self.known.update({k: v for k, v in order.items() if k in ("talking", "company", "reads")})
         self._tell(order)
 
     async def start(self, mic: str, speaker: str):
