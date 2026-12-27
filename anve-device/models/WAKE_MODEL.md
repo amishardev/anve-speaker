@@ -77,3 +77,19 @@ began with her name scored 0.98 to 0.99 at the first look and opened a talk (fou
 was missed at the limits of that hour (0.98, or 0.93 twice). Sentences with her name at the end, "gaana band kar
 do, Anvi", score 0.01 to 0.02: this model knows it only at the beginning. The recogniser writes it "envy" there,
 which counts since (`wake._NAME_READ`).
+
+# wake_sentence.onnx: a whole sentence over the speaker's own music (27 Dec 2026)
+
+The owner doesn't always begin with her name: "main keh raha hoon gaana band kar do, Anvi". The same kind of net,
+over the last 3 s of the whole sentence, with two answers: is her name anywhere in it, and does it tell the music
+to stop ("gaana band kar do", "stop the music")? Made like the one above, from made-up sound only: 957 more clips,
+225 minutes, 3,822 sentences (`tools/wake_train/over_music`, sim3.py and lessons3.py).
+
+- **The stop order acts by itself at 0.95,** and at 0.5 when her name is likely too: it can only mean the song that
+  plays. In voices and songs it never had: 57 of 83 without her name, 1 of 195 other sentences. On the box: 0 of 89
+  pieces of real songs, 0 of 33 things said in the owner's office.
+- **All of it together,** as the speaker decides it now (464 sentences it never had, endtoend.py): 69 of 77 that begin
+  with her name, 57 of 83 "gaana band kar do" with no name, 25 of 85 with her name at the end (21 of 25 of those that
+  stop the music), 9 of 195 other sentences taken for a call, five of them "Hey Andy".
+- **Her name anywhere does not act by itself.** At 0.98 it took 7 of the 89 pieces of real songs for her name: it
+  has only learnt sung-like voices, not real singers. It only supports the stop order.

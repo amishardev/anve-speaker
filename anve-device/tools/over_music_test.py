@@ -18,7 +18,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from anve_device.cutin import STEP, Listener, Sentence  # noqa: E402
-from anve_device.main import Device  # noqa: E402
+from anve_device.main import Device, updated_at_night  # noqa: E402
 from anve_device.wake import Spotter  # noqa: E402
 
 ok = total = 0
@@ -79,7 +79,7 @@ def speaker(look=None, whole=None, stop="", takes=0.0):
         media=Media(), index=16000, heard_buf=deque(maxlen=150), streaming=False, srv={"cloud": 0, "s": "idle"},
         muted=False, ptt=False, recording=False, meeting=None, over_said=[], over_best=0.0, _over=None, doubt=0.0, voice_db=None,
         pool=ThreadPoolExecutor(1), wake_t=0.0, stats={"wakes": 0}, trail=SimpleNamespace(on=False, note=lambda *a, **k: None),
-        spotter=SimpleNamespace(over_twice=0.6, over_music=reads("whole", whole), named_over_music=reads("look", look), says_stop=lambda pcm, named=False: stop),
+        spotter=SimpleNamespace(over_twice=0.6, over_music=reads("whole", whole), named_over_music=reads("look", look), stop_in_sentence=lambda pcm, named: stop),
         client=SimpleNamespace(send=send, send_audio=send_audio), body=None, ring=None,
         playback=SimpleNamespace(play=lambda pcm: sent.append("sound"), flush=lambda: None, lower=lower),
         cfg={"wake": {"word": "Hey ANVE"}}, turn=SimpleNamespace(start=lambda **k: sent.append(k)), segmenter=SimpleNamespace(reset=lambda: None),
@@ -156,11 +156,32 @@ async def main():
                                    ("read like her name, but nothing like it by its sound", "and we should finish the deck today", 0.1, ("", False)),
                                    ("her name at the end of the sentence", "its a granabangar though envy", 0.02, ("", True)),
                                    ("an order, and her name at the end", "music band karo anvi", 0.02, ("band karo", True)),
+                                   ("it reads like her name, but doesn't sound like it", "anyway lets go", 0.12, ("", False)),
                                    ("nothing of either", "you can see", 0.4, ("", False))):
         s.over_head = SimpleNamespace(session=1, score=lambda e, sure=sure: sure)
         s.words = lambda pcm, **k: ([(w, 0.0, 0.0) for w in said.split()], 0.5)
         got = s.over_music(b"\1\0" * 24000)
         check(f"reading it: {name}", (got["stop"], got["wake"]) == want, got)
+
+    written = []
+    for name, sure, (later, quit_), want in (("\"gaana band kar do\" needs no name", 0.02, (0.1, 0.96), ("stop", False)),
+                                             ("\"gaana band kar do, Anvi\": less sure of both is enough", 0.02, (0.6, 0.6), ("stop", True)),
+                                             ("perhaps a stop order, and no name: it is read, and nothing comes of it", 0.02, (0.1, 0.7), ("", False)),
+                                             ("something like her name later in it, as singers have it too: it is read, too", 0.02, (0.99, 0.01), ("", False)),
+                                             ("her name at the beginning: nothing has to be read", 0.99, (0.9, 0.01), ("", True))):
+        s.over_head = SimpleNamespace(session=1, score=lambda e, sure=sure: sure)
+        s.over_sentence = SimpleNamespace(session=1, both=lambda e, a=later, b=quit_: (a, b))
+        s.words = lambda pcm, **k: (written.append(1) or [("you", 0.0, 0.0), ("can", 0.0, 0.0), ("see", 0.0, 0.0)], 0.5)
+        written.clear()
+        got = s.over_music(b"\1\0" * 64000)
+        check(f"by its sound: {name}", (("stop" if got["stop"] else ""), got["wake"]) == want and bool(written) == (want == ("", False)), got)
+    check("... after her name \"gaana band karo\" is known by its sound too", s.stop_in_sentence(b"\1\0" * 32000, True) == "" and
+          setattr(s, "over_sentence", SimpleNamespace(session=1, both=lambda e: (0.0, 0.6))) is None and s.stop_in_sentence(b"\1\0" * 32000, True) != ""
+          and s.stop_in_sentence(b"\1\0" * 32000, False) == "")
+
+    d, sent, _ = speaker(whole={"wake": True, "text": ""}, stop="ruko")
+    await says(d, (2.4, True))
+    check("\"Hey ANVE, ruko\", her name known only at the end: a talk opens at once, and then the song stops", d.media.did == ["down", "pause"], d.media.did)
 
     d, sent, _ = speaker(whole={"wake": True, "end_s": 0.5, "text": "hey anve ye gaana skip"})
     await says(d, *talk)
@@ -190,13 +211,15 @@ async def main():
             break
     check("a sentence of 2 s: looks at 0.9 and 1.4 s, whole 0.36 s after the last word", got == [(45, False), (70, False), (117, True)], got)
     s = Sentence(0)
-    check("somebody who talks on and on: 3.4 s at most", next(k for k in range(999) if s.feed(k, 1.0)) == 170)
+    check("somebody who talks on and on: 3.6 s at most", next(k for k in range(999) if s.feed(k, 1.0)) == 182)
 
     e = Listener(None)
     e.k, e.since = 500, 420
     e.clean = [np.ones(STEP) * i / 200 for i in range(200)]
     check("the words over her voice as before, 2.5 s at most; a whole sentence up to 4 s", len(e.words()) == 95 * 640
           and len(e.words(0)) == 200 * 640 and len(e.words(400)) == 115 * 640, (len(e.words()) / 640, len(e.words(0)) / 640))
+    check("an update at night makes no sound; switched on at night, or updated by day, it does", updated_at_night(9000, 5) and updated_at_night(9000, 23)
+          and not updated_at_night(60, 5) and not updated_at_night(9000, 8) and not updated_at_night(9000, 21))
     print(f"\n{ok}/{total} " + ("ALL OK" if ok == total else "FAILED"))
     return ok == total
 

@@ -40,7 +40,7 @@ from .playback import EARCONS, EchoCancel, Playback, tone
 from .netwatch import NetWatch
 from .talklog import Trail, code
 from .turn import Turn
-from .wake import RATE, Burst, Enrolled, Head, Segmenter, SileroVAD, Spotter
+from .wake import RATE, Burst, Enrolled, Head, Segmenter, SentenceHead, SileroVAD, Spotter
 
 log = logging.getLogger("anve.device")
 FRAME = 640
@@ -63,6 +63,17 @@ def _be_nice():
 
 MEETING_HOLD_START_S = 3.0         # the action button held this long starts a meeting
 MEETING_HOLD_STOP_S = 1.5          # ... and held this long during a meeting stops it
+
+
+def updated_at_night(up: float | None = None, hour: int | None = None) -> bool:
+    """Started again between 22:00 and 08:00 on a machine that has been on for a while: an update, and somebody may be
+    asleep. Whoever has just switched it on wants to hear that it is ready."""
+    if up is None:
+        try:
+            up = float(Path("/proc/uptime").read_text().split()[0])
+        except (OSError, ValueError):
+            return False
+    return up > 300 and not 8 <= (time.localtime().tm_hour if hour is None else hour) < 22
 
 
 class Device:
@@ -139,6 +150,11 @@ class Device:
             self.spotter.over_head = Head(music_model)
             if self.spotter.over_head.session is not None:
                 log.info("wake word over music: a trained model of its own (sure at %.2f, or twice at %.2f)", self.spotter.over_limit, self.spotter.over_twice)
+        sentence_model = music_model.with_name("wake_sentence.onnx")
+        if sentence_model.exists():
+            self.spotter.over_sentence = SentenceHead(sentence_model)
+            if self.spotter.over_sentence.session is not None:
+                log.info("over music, whole sentences: her name anywhere, and \"gaana band karo\", by their sound")
         self.last_intent, self.last_intent_t = None, 0.0     # for "thoda aur", "again"
         self.heard_buf = deque(maxlen=150)
         self._stop_task = None
@@ -697,6 +713,9 @@ class Device:
         if self.started_sound or not (self.link and self.ec.ready.is_set()):
             return
         self.started_sound = True
+        if updated_at_night():
+            log.info("ready (no sound: an update at night)")
+            return
         await asyncio.sleep(2.0)                      # let a Bluetooth speaker wake up
         self.playback.play(bytes(int(24000 * 2 * 0.6)) +
                            tone(EARCONS["start"], each=0.11, ring=0.55, gain=0.2))
@@ -1242,9 +1261,10 @@ class Device:
                 self._diag_keep(said, {**d, "vetoed": False}, True)
             if whole or d["wake"]:
                 self.trail.note("over_music", text=d["text"][:80], stop=d["stop"], wake=d["wake"], how=d["how"], ms=d["ms"],
-                                model=d["model"], whole=whole, s=round(len(said) / 32000, 1))
-                log.info("somebody spoke over the music (%.1f s%s, read in %d ms, %.2f like her name): %s", len(said) / 32000,
+                                model=d["model"], name=d.get("name"), quit=d.get("quit"), whole=whole, s=round(len(said) / 32000, 1))
+                log.info("somebody spoke over the music (%.1f s%s, read in %d ms, %.2f like her name%s): %s", len(said) / 32000,
                          "" if whole else " so far", d["ms"], d["model"],
+                         ", %.2f with it later on, %.2f like \"gaana band karo\"" % (d["name"], d["quit"]) if d.get("quit") is not None else "",
                          "stop" if d["stop"] else "her name (%s)" % d["how"] if d["wake"] else "not for her")
             if not self._media_loud() or self.streaming or self.srv.get("cloud") or time.monotonic() - self.wake_t < 2.0:
                 continue                                     # "Hey ANVE" was heard the usual way meanwhile
@@ -1253,13 +1273,15 @@ class Device:
             elif d["wake"]:
                 await self.media.duck()
                 await self._woken(d, at, said[int(d["end_s"] * RATE) * 2:])
+                if whole and not d["text"]:                  # known by its sound alone: "Hey ANVE, ruko" is still to be read
+                    asyncio.create_task(self._stop_in(said))
 
     async def _stop_in(self, said: bytes):
         """A sentence has ended after her name: is it "ruko"? The song stops here, without the cloud: on 26 Dec 2026
         the office's network needed eleven seconds until ANVE listened, and the owner's stop waited with it. (The
         usual watch reads the microphone, in which the song was still loud.)"""
         named = time.monotonic() - self.wake_t < 3.0           # the sentence in which she was called
-        word = await asyncio.get_running_loop().run_in_executor(self.pool, self.spotter.says_stop, said, named)
+        word = await asyncio.get_running_loop().run_in_executor(self.pool, self.spotter.stop_in_sentence, said, named)
         if word and self.media.ducked:
             await self._stop_music_now("after her name, over the music")
 

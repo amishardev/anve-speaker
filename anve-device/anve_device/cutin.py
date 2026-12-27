@@ -143,10 +143,10 @@ class Judge:
 
 class Sentence:
     """What somebody says over the speaker's own music, handed over with the music taken out: after 0.9 and 1.4 s,
-    while they are still speaking (is it her name?), and once more whole, when they have finished or after 3.4 s."""
+    while they are still speaking (is it her name?), and once more whole, when they have finished or after 3.6 s."""
 
     LOOKS = 45, 70                              # steps after they began
-    OVER, MOST = 18, 170                        # it ends after so many steps without them (0.36 s), or here
+    OVER, MOST = 18, 182                        # it ends after so many steps without them (0.36 s), or here
 
     def __init__(self, since: int):
         self.since, self.quiet, self.looks = since, 0, list(self.LOOKS)

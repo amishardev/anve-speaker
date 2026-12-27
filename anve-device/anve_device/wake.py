@@ -554,6 +554,18 @@ class Head:
         return 1.0 / (1.0 + float(np.exp(-z)))
 
 
+class SentenceHead(Head):
+    """The same kind of net over a whole sentence, with two answers (models/WAKE_MODEL.md, "wake_sentence.onnx")."""
+
+    def both(self, e: np.ndarray) -> tuple[float, float]:
+        """How sure it is that her name is anywhere in it, and that it tells the music to stop ("gaana band kar do")."""
+        if self.session is None or len(e) < 20:
+            return 0.0, 0.0
+        z = self.session.run(None, {"x": e[None, :150].astype(np.float32)})[0].reshape(-1)[:2]
+        name, stop = 1.0 / (1.0 + np.exp(-z.astype(float)))
+        return float(name), float(stop)
+
+
 class Spotter:
     """The Whisper model and the wake / stop decision for one segment."""
 
@@ -568,6 +580,7 @@ class Spotter:
         # with a song underneath, as the listener hands it over (models/WAKE_MODEL.md). Sure at once at over_limit;
         # over_twice is enough when an earlier piece of the same sentence came to it too (main._over_music).
         self.over_head, self.over_limit, self.over_twice = None, 0.97, 0.85
+        self.over_sentence = None                      # ...and a whole sentence (SentenceHead)
         # the owner's recorded "stop": stops the music at once, without a wake and
         # without the cloud (tools/wake_enroll.py --stop). None or empty = off. The
         # owner says "ANVE ... stop" with a pause, so the two words arrive as two clips
@@ -629,6 +642,24 @@ class Spotter:
         conf = float(np.exp(np.mean([s.avg_logprob for s in segs]))) if segs else 0.0
         return words, conf
 
+    # "Gaana band kar do" can only mean the song that plays: this sure, and it needs no name. With her name it needs less.
+    # (Her name later in a sentence doesn't act by itself: real singers sound like it too often, models/WAKE_MODEL.md.)
+    QUIT, QUIT_NAMED = 0.95, 0.5
+
+    def sentence(self, pcm16: bytes) -> tuple[float, float]:
+        """Of a whole sentence that comes from the listener (cutin.py): her name, and a stop order for the music, by
+        their sound (0.1 to 0.2 s). Its last 3 s: "main keh raha hoon gaana band kar do, Anvi"."""
+        net = self.over_sentence
+        if net is None or net.session is None or len(pcm16) < 22400:
+            return 0.0, 0.0
+        return net.both(self.embed(pcm16[-self.max_n * 2:]))
+
+    def stop_in_sentence(self, pcm16: bytes, named: bool) -> str:
+        """After her name was known: does this sentence tell the music to stop? By its sound, or else by its words."""
+        if self.sentence(pcm16)[1] >= (self.QUIT_NAMED if named else self.QUIT):
+            return "gaana band karo, by its sound"
+        return self.says_stop(pcm16, named)
+
     def says_stop(self, pcm16: bytes, named: bool = False) -> str:
         """The stop word heard in the LAST 3 s of this sound ('' if none; `named`: her name is in it too): what the
         speaker listens for by itself right after it was woken over its own music, when
@@ -652,7 +683,15 @@ class Spotter:
         ends, "how", "text", "score", "model": how much it sounds like her name, "ms"}. An order without her name is
         for somebody else in the room."""
         t0 = time.monotonic()
-        model = self.named_over_music(pcm16)["model"]
+        d = self.named_over_music(pcm16)
+        model = d["model"]
+        name, quit_ = self.sentence(pcm16)
+        d.update(name=round(name, 3), quit=round(quit_, 3))
+        named = max(name, model)
+        if quit_ >= self.QUIT or (quit_ >= self.QUIT_NAMED and named >= 0.5):
+            return {**d, "wake": named >= 0.5, "stop": "gaana band karo, by its sound", "ms": int((time.monotonic() - t0) * 1000)}
+        if d["wake"]:                                              # the cloud hears the sentence: it needn't be written out here
+            return {**d, "ms": int((time.monotonic() - t0) * 1000)}
         words, conf = self.words(pcm16, hotwords=STOP_HINT, no_repeat=3)
         toks = [t for t in (_norm(w) for w, _s, _e in words) if t]
         end, how = find_wake(words) or find_wake_anywhere(words), "words"
@@ -660,10 +699,12 @@ class Spotter:
         if end is None and model >= (0.3 if stop else self.over_limit):          # the two together say enough
             end, how = 0.0, "voice"
         # "And we make a total saggy": the owner's "Hey ANVE, thoda sa aage...", 0.85 like her name (27 Dec 2026)
-        if end is None and (name_like(toks) or _NAME_READ & set(toks) or (model >= 0.5 and _NAME_LIKE.match("".join(toks[:5])))):
+        # What only reads like it has to sound a little like it, too: "anyway, let's go" doesn't.
+        if end is None and (name_like(toks) and model >= 0.2 or _NAME_READ & set(toks) or (model >= 0.5 and _NAME_LIKE.match("".join(toks[:5])))):
             end, how = 0.0, "nearly"                         # where it ends isn't known: all of it goes to the cloud
         return {"wake": end is not None, "end_s": end or 0.0, "how": how, "stop": stop if end is not None else "",
-                "text": " ".join(toks), "score": round(conf, 3), "model": model, "ms": int((time.monotonic() - t0) * 1000)}
+                "text": " ".join(toks), "score": round(conf, 3), "model": model, "name": d["name"], "quit": d["quit"],
+                "ms": int((time.monotonic() - t0) * 1000)}
 
     def embed(self, pcm16: bytes) -> np.ndarray:
         """One unit vector per 20 ms of the first 3 s of a clip, from the Whisper encoder.

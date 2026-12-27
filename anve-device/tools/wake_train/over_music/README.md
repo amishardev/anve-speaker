@@ -10,3 +10,10 @@ Only made-up sound: no recording of a person or a room goes in. About half an ho
     $W check.py val_9000.npz wake_head_music.onnx            which sentences fool it
 
 What it reached is in `models/WAKE_MODEL.md`. The limits are in `wake.Spotter` (`over_limit`, `over_twice`).
+
+For `models/wake_sentence.onnx`, whole sentences with her name at the end or "gaana band kar do" with no name:
+
+    uv run python gen_stop.py && uv run python gen3.py
+    uv run --with numpy --with scipy python sim3.py train 0 180 && uv run --with numpy --with scipy python sim3.py val 9700 9750
+    $W lessons3.py embed && $W lessons3.py train 1000
+    uv run --with faster-whisper --with onnxruntime --with numpy python endtoend.py      what the speaker makes of them in the end
