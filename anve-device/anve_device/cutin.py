@@ -105,11 +105,15 @@ class Net:
 
 
 class Judge:
-    """From a first suspicion to certainty. `feed` returns "lower", "stop", "back" or None."""
+    """From a first suspicion to certainty: somebody speaks. `feed` returns "lower", "stop", "back" or None. (The names are
+    from the time when her voice went down at a suspicion. What comes of "stop" is for `Sure` to say.)
 
-    NOTICE, NOTICE_FOR = 0.6, 3                 # this likely for this many steps running: lower her voice
-    SURE, SURE_FOR, OF_LAST = 0.9, 6, 9         # with her voice down: this likely in 6 of the last 9 steps
-    SETTLE = 6                                  # steps until the lower voice has reached the microphone
+    It waited 0.12 s before it counted, for the lower voice to reach the microphone; she no longer gets lower, and a word
+    as short as "bas" was over by then. Of 175 such words in seven voices over hers at 95 and 100 % volume it now notices
+    81 of 100 instead of 61, of 163 real interruptions 95 instead of 94, and her voice alone deceives it no more often."""
+
+    NOTICE, NOTICE_FOR = 0.6, 3                 # this likely for this many steps running: a suspicion
+    SURE, SURE_FOR, OF_LAST = 0.9, 8, 11        # ...and then this likely in 8 of the last 11 steps
     GIVE_UP = 26                                # steps after which it was nothing (0.5 s)
     WARY = 75                                   # after a false one: be harder to convince for 1.5 s
 
@@ -133,11 +137,10 @@ class Judge:
             self.run, self.since, self.last = 0, 0, []
             return "lower"
         self.since += 1
-        if self.since > self.SETTLE:
-            self.last = (self.last + [p >= self.SURE])[-self.OF_LAST:]
-            if sum(self.last) >= self.SURE_FOR and not her_echo_moved():
-                self.since = None
-                return "stop"
+        self.last = (self.last + [p >= self.SURE])[-self.OF_LAST:]
+        if sum(self.last) >= self.SURE_FOR and not her_echo_moved():
+            self.since = None
+            return "stop"
         if self.since >= self.GIVE_UP:
             self.since, self.wary = None, self.WARY
             return "back"
