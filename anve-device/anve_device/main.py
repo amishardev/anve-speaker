@@ -1636,14 +1636,15 @@ class Device:
 
     async def _until_known(self, left: dict):
         """Says when they fall silent, and when they go on. Without an answer this speaker decides by itself."""
-        voiced, last, quiet = self.voiced, time.monotonic(), False
+        before, voiced, last, quiet = self.voiced, self.voiced, time.monotonic(), False
         while self.left is left and self.srv.get("cloud"):
             now = time.monotonic()
             if self.voiced != voiced:
                 voiced, last = self.voiced, now
             if (now - last > self.QUIET_S) != quiet:
-                quiet = not quiet
-                await self.client.send({"type": "cut", "id": left["id"], "quiet": quiet})
+                quiet = not quiet                              # more: something was said since she fell silent (one frame is
+                await self.client.send({"type": "cut", "id": left["id"], "quiet": quiet,    # the last of her in the room)
+                                        **({"more": self.voiced > before + 1} if quiet else {})})
             if now - left["at"] > self.KNOWN_S and not quiet:
                 await self._was_said(left, "no answer came")
             elif now - left["at"] > self.KNOWN_S:

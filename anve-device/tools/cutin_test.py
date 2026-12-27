@@ -720,10 +720,12 @@ async def test_speaker_side():
     check("she is paused, and only the cloud hears of it, with their words from the first one",
           not p.active and len(sent) == 10 and d.send_from == at and d.streaming and told == [{"type": "cut", "id": number, "paused": True, "near": True}], str(told))
     await asyncio.sleep(0.2)
-    check("they are silent: it is told so", told[-1] == {"type": "cut", "id": number, "quiet": True}, str(told))
-    d.voiced += 1
+    check("they are silent: it is told so, and that nothing was said since", told[-1] == {"type": "cut", "id": number, "quiet": True, "more": False}, str(told))
+    d.voiced += 5
     await asyncio.sleep(0.06)
     check("...and that they go on", told[-1] == {"type": "cut", "id": number, "quiet": False}, str(told))
+    await asyncio.sleep(0.2)
+    check("...and are silent again, with more to read", told[-1] == {"type": "cut", "id": number, "quiet": True, "more": True}, str(told))
     await on_json({"type": "transcript.in", "text": "of before"})
     kept[:] = [b"\x06\x00" * 1200]
     await on_json({"type": "cut", "id": number, "real": False, "why": "nobody"})
