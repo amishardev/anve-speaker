@@ -554,9 +554,9 @@ async def test_speaker_side():
     d.cutin = types.SimpleNamespace(ask=asked.append)
     for name in ("_pause", "_decide", "_spoke", "_go_on", "_or_nobody", "_take_up", "_resume", "_somebody_else", "_they_meant_her", "_in_company"):
         setattr(d, name, getattr(Device, name).__get__(d))
-    for name in ("COMPANY_S", "LISTENS_S", "WORDS_S", "NO_WORDS_S"):
+    for name in ("COMPANY_S", "LISTENS_S", "WORDS_S", "NO_WORDS_S", "WHOLE_S"):
         setattr(d, name, getattr(Device, name))
-    d.LISTENS_S, d.WORDS_S, d.NO_WORDS_S = 0.4, 0.6, 0.3      # everything a little quicker than in a room
+    d.LISTENS_S, d.WORDS_S, d.NO_WORDS_S, d.WHOLE_S = 0.4, 0.6, 0.3, 0.25      # everything a little quicker than in a room
     decide = Device._decide
     d._decide = lambda cut: decide(d, cut, 0.05)              # her echo is gone after 0.05 s
     on_json, on_audio = Device.on_json.__get__(d), Device.on_audio.__get__(d)
@@ -611,11 +611,24 @@ async def test_speaker_side():
     await on_json({"type": "cut", "id": number, "real": False})
     check("...and she goes on with the rest of her sentence, from where she was stopped",
           d.left is None and p.active and p._queued >= len(answer) - 100 + 4800 + 2400, str(p._queued))
-    check("...which says that other people are in the room", asked[-1:] == [{"company": True}])
+    check("...and nothing says that other people are in the room", asked == [])
+    again()
+    for _ in range(3):
+        d.reply_until = time.monotonic() + 9
+        await d.on_cut_in({"do": "stop", "ago": 0.6, "words": speech, "hers": speech, "why": "speech"})
+        await on_json({"type": "cut", "id": d.left["id"], "real": False})
+        await on_json({"type": "transcript.in", "text": "achha"})
+    check("\"achha\" three times: she goes on each time, and can still be stopped", p.active and d._may_cut_in() and d.mistakes == [])
     again()
     await d.on_cut_in({"do": "stop", "ago": 0.6, "words": speech, "hers": speech, "why": "speech"})
     await on_json({"type": "cut", "id": d.left["id"], "real": False})
     check("the cloud finds that the words were for somebody else: she goes on at once", d.left is None and p.active)
+    again()
+    d.srv["s"] = "listening"                                  # the live AI has finished, she still speaks for some seconds
+    await d.on_cut_in({"do": "stop", "ago": 0.6, "words": speech, "hers": speech, "why": "speech"})
+    await asyncio.sleep(0.45)
+    check("the whole answer was here already: the speaker ends the sentence by itself", d.left is None and p.active and p._queued >= len(answer) - 100
+          and not says({"nobody": True}) and told[-1].get("resumed") is not None, str(told[-1]))
     again()
     await d.on_cut_in({"do": "stop", "ago": 0.6, "words": noise, "hers": noise, "why": "she had finished"})
     await asyncio.sleep(0.15)

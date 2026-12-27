@@ -625,6 +625,9 @@ class Device:
         elif t == "transcript.in":
             log.debug("%s %s", t, m.get("text"))
             self.cut = self.left = None               # somebody did speak: the old answer is done with
+            if self.mistakes and time.monotonic() - self.mistakes[-1] < 1.0:
+                self.mistakes.pop()                   # "achha", and she goes on: that was no mistake
+                self.deaf_until = 0.0
             if m.get("typed"):
                 # our own "say this line" request, echoed: from here on the audio is the
                 # announcement, so stop throwing reply audio away
@@ -1513,6 +1516,7 @@ class Device:
 
     LISTENS_S = 1.0                    # she is silent this long at most for a sound that wasn't speech
     WORDS_S, NO_WORDS_S = 2.4, 1.2     # after the last sound of somebody who spoke: their words come within 2.1 s nine times of ten
+    WHOLE_S = 1.0                      # ...when the whole answer had arrived before she was stopped
 
     async def _pause(self, ago: float, words: bytes, why: str = "", after: int | None = None):
         """The listener is certain: somebody speaks over her, and may. She is silent at once, and the rest of her answer
@@ -1522,7 +1526,8 @@ class Device:
         self.stats["cut_ins"] += 1
         self.left = None
         self.cut = cut = {"id": self.client.hold(), "rest": self.playback.cut(), "words": words, "held": True,
-                          "at": time.monotonic(), "from": self.index if after is None else after}
+                          "at": time.monotonic(), "from": self.index if after is None else after,
+                          "whole": self.srv["s"] != "speaking"}      # all of this answer is here already: ANVE Box is done with it
         self.reply_until = 0.0
         self.trail.note("pause", id=cut["id"], ago=round(ago, 2), why=why, volume=self.cfg["audio"]["speaker_volume"], voice_db=self.voice_db,
                         her_words=self.her_text[-160:], rest_s=round(len(cut["rest"]) / 48000, 1),
@@ -1562,7 +1567,8 @@ class Device:
         if self.cut is not cut:
             return
         self.cut = None
-        self.left = left = {"id": cut["id"], "rest": cut["rest"] + self._soft(self.client.take_back()), "at": cut["at"], "why": why}
+        self.left = left = {"id": cut["id"], "rest": cut["rest"] + self._soft(self.client.take_back()), "at": cut["at"], "why": why,
+                            "whole": cut["whole"]}
         self.trail.note("spoke", id=cut["id"], why=why, after_s=round(time.monotonic() - cut["at"], 2), told=told)
         log.info("somebody spoke over the answer (%s, %.1f s after she paused)", why, time.monotonic() - cut["at"])
         await self.client.send({"type": "wake", "word": "", "score": 1.0, "cut": cut["id"], "told": told})
@@ -1577,15 +1583,21 @@ class Device:
 
     async def _or_nobody(self, left: dict):
         """...and if no words come of it, and no answer, nobody had wanted anything: ANVE Box lets her go on with her
-        sentence, and she begins with what was kept of it here."""
+        sentence, and she begins with what was kept of it here. (As a rule the live AI does that by itself, and sooner.)
+        Was the whole answer here already, one stop in seven, then nobody but this speaker can finish it: it does so
+        after a second. Should words come after all, she answers them once she has said her last few."""
         voiced, last = self.voiced, time.monotonic()
-        wait = self.NO_WORDS_S if left["why"] == "they went on speaking" else self.WORDS_S
+        wait = self.WHOLE_S if left["whole"] else self.NO_WORDS_S if left["why"] == "they went on speaking" else self.WORDS_S
         while self.left is left and self.srv.get("cloud"):
             now = time.monotonic()
             if self.voiced != voiced:
                 voiced, last = self.voiced, now
             if now - left["at"] > 12.0:
                 self.left = None                               # the room talks on and on: it is too late for that sentence
+            elif now - last > wait and left["whole"]:
+                await self.client.send({"type": "cut", "id": left["id"], "resumed": round(now - left["at"], 1)})
+                self._take_up(left)
+                return
             elif now - last > wait:
                 self.trail.note("nobody", id=left["id"], after_s=round(now - left["at"], 2))
                 log.info("no words came of it: she goes on")
@@ -1602,8 +1614,6 @@ class Device:
     def _take_up(self, left: dict):
         """The live AI goes on with the sentence it was stopped in: first what was kept of it here."""
         self.left = None
-        if left["why"].startswith(("speech", "there was speech", "the same", "probably")):
-            self._in_company("somebody spoke, and it wasn't for her")
         self._resume(left, "nobody had wanted anything of her")
 
     def _resume(self, kept: dict, why: str):
