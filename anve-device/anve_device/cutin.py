@@ -430,6 +430,7 @@ class Sure:
         self.on = False                         # a talk is on
         self.company = False                    # other people have been heard lately
         self.reads = False                      # the cloud reads what isn't clear
+        self.passing = 0.0                      # until then what was said before she speaks was said to somebody else
 
     def talk(self, on: bool):
         """A talk begins, or is over: the voices of the one before are forgotten."""
@@ -438,6 +439,9 @@ class Sure:
 
     def asked(self, steps: list | None):
         """What was said before she began to speak."""
+        if steps and time.monotonic() < self.passing:
+            self.passing = 0.0                  # she only goes on: it wasn't said to her, and that voice is none of hers
+            return
         if steps and self.on and self.whose.net is not None:
             self.aside.do(lambda: self._asked(steps), must=True)
 
@@ -659,6 +663,9 @@ def run(mic: str, speaker: str, net: str, state: str | None, keep: str | None, c
                             continue
                         if "talk" in order:     # its knowledge is kept only while a talk is logged
                             recorder.live = 50 * 3600 if order["talk"] else 0
+                            continue
+                        if "passing" in order:  # she goes on now, and nobody had said anything to her
+                            sure.passing = time.monotonic() + 1.5
                             continue
                         if "reads" in order:    # does the cloud of this talk read what isn't clear?
                             sure.reads = bool(order["reads"])

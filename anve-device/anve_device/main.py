@@ -1699,6 +1699,8 @@ class Device:
             self.deaf_until = now + 8.0
         if rest and not self.playback.active:
             log.info("%s: going on with the answer after %.1f s (%.1f s of it left)", why, silent, len(rest) / 48000)
+            if self.cutin and getattr(self.client, "pauses", False):
+                self.cutin.ask({"passing": True})              # who spoke in the pause isn't the one she is talking with
             self.playback.play(rest)
             self.reply_until = time.monotonic() + self.playback.remaining()
         self.look()

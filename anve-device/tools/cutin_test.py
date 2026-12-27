@@ -731,6 +731,7 @@ async def test_speaker_side():
     await on_json({"type": "cut", "id": number, "real": False, "why": "nobody"})
     check("nothing was said: she goes on from where she was, with all that came meanwhile",
           d.left is None and p.active and p._queued >= len(answer) - 100 + 4800 + 2400 and len(d.mistakes) == 1, str(p._queued))
+    check("...and the listener is told that who spoke in the pause isn't the one she is talking with", {"passing": True} in asked, str(asked))
     n = len(told)
     await asyncio.sleep(0.2)
     check("...and nothing more is said about it", len(told) == n)
@@ -837,6 +838,16 @@ def test_who():
     check("...also a word as short as \"ruko\"", told(False, 0.0, 0.4, 20) == ("stop", 25), str(told(False, 0.0, 0.4, 20)))
     check("a noise is no speech: she talks on", told(False, 0.0, 0.1, 60)[0] == "back")
     check("in company: the voice she is talking with stops her", told(True, 0.45, 0.9, 60) == ("stop", 25))
+    taken = []
+    sure = C.Sure(Whose(), Speech(), Aside())
+    sure.talk(True)
+    sure._asked = taken.append
+    sure.asked(["a request"])
+    sure.passing = time.monotonic() + 1.0
+    sure.asked(None)
+    sure.asked(["what somebody said beside her"])
+    sure.asked(["the next request"])
+    check("who only spoke beside her, and she went on, is none of the voices she is talking with", taken == [["a request"], ["the next request"]], str(taken))
     check("...which may take a second to be known", told(True, lambda k: 0.1 if k < 50 else 0.35, 0.9, 90) == ("stop", 55), str(told(True, lambda k: 0.1 if k < 50 else 0.35, 0.9, 90)))
     check("another voice doesn't", told(True, 0.05, 0.9, 60)[0] == "other")
     check("...and while it isn't clear, it may be read (ANVE Box, D315)", asks and all(1.0 > at / 50 >= 0.5 or at in (55, 72) for at in asks), str(asks))
