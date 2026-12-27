@@ -1619,12 +1619,9 @@ class Device:
         left["asks"] = True
         certain = left["why"].startswith("somebody else")      # it has read them already
         near = certain or time.monotonic() > self.company_until or (self.alike or 0.0) >= self.NEAR
-        await self.client.pause(left["id"], near)
+        await self.client.pause(left["id"], near, cut["words"])
         if certain:
             await self._was_said(left, left["why"])
-        words = cut["words"]
-        for i in range(0, len(words) - FRAME * 2 + 1, FRAME * 2):
-            await self.client.send_audio(words[i:i + FRAME * 2])
         self.send_from = cut["from"]
         self.streaming, self.wake_t = True, time.monotonic()
         self.segmenter.reset()

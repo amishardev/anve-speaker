@@ -706,9 +706,11 @@ async def test_speaker_side():
         setattr(d, name, getattr(Device, name).__get__(d))
     d.NEAR, d.QUIET_S, d.KNOWN_S, d.alike, d.wary_until = Device.NEAR, 0.1, 0.6, None, 0.0
 
-    async def pause(n, near):
+    async def pause(n, near, words):
         told.append({"type": "cut", "id": n, "paused": True, "near": near})
         kept.clear()
+        for i in range(0, len(words) - 1279, 1280):
+            await send_audio(words[i:i + 1280])
     d.client.pauses, d.client.pause = True, pause
     stop = {"do": "stop", "ago": 0.6, "words": speech, "hers": speech}
     again()

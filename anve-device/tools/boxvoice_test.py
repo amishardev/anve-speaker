@@ -5,7 +5,9 @@ identity, no sound. Checks what the speaker is told and when the talk is hung up
     python tools/boxvoice_test.py
 """
 import asyncio
+import base64
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -312,8 +314,9 @@ async def main():
     await t.on_event({"type": "heard", "text": "tell me about cows"})
     await t.on_sound(b"\x01\x00" * 100)
     number = bv.hold()
-    await bv.pause(number, True)
-    check("she is paused: the cloud is told so, and the microphone opens", t.told[-1] == {"type": "cut", "id": number, "paused": True, "near": True} and states()[-1] == "listening")
+    await bv.pause(number, True, b"\x09\x00" * 8000)
+    check("she is paused: the cloud is told so, with their words, and the microphone opens",
+          t.told[-1] == {"type": "cut", "id": number, "paused": True, "near": True, "words": base64.b64encode(b"\x09\x00" * 8000).decode()} and states()[-1] == "listening")
     await t.on_sound(b"\x02\x00" * 100)
     await t.on_event({"type": "heard", "text": "...late"})
     await t.on_event({"type": "turn"})
@@ -339,6 +342,13 @@ async def main():
             check("...and the new one is", len(sound) == n + 1)
         else:
             check("...nothing of the old one was left: the new one is heard at once", len(sound) == n + 1)
+    await asyncio.sleep(0.1)
+    bv._sent_s = time.monotonic() - bv._ready_t + 1.0
+    n = len(bv._q)
+    await bv.send_audio(bytes(1280))
+    check("ahead of the clock, silence isn't sent: words that hurry have room", len(bv._q) == n)
+    await bv.send_audio(b"\x01\x00" * 640)
+    check("...but sound is", len(bv._q) == n + 1 or t.sent[-1] == b"\x01\x00" * 640)
     FakeTalk.cuts = FakeTalk.reads = False
 
     await bv.close()

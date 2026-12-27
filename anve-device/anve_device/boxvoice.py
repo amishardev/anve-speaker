@@ -44,6 +44,7 @@ What the old platform did and this cloud does not, so the speaker does it:
 Never logged: the identity, and what was said (the speaker's rule: numbers and states only).
 """
 import asyncio
+import base64
 import logging
 import time
 from collections import deque
@@ -55,6 +56,7 @@ from anvebox_agent.cloud.voice import VoiceTalk
 log = logging.getLogger("anve.boxvoice")
 FRAME_S = 0.04
 AHEAD_S = 1.5                      # how far ahead of the clock the microphone may be sent
+SPARE_S = 0.3                      # ...and how far with nothing but silence (she is speaking)
 AGAIN_S = 20.0                     # how long a talk whose line broke is called again
 KEPT = 375                         # frames (15 s) of the person's words kept until ANVE answers them
 VOICE = 330                        # a frame this loud has a voice in it (-40 dBFS; the speaker brings one to about -18)
@@ -156,12 +158,16 @@ class BoxVoice:
         self._cut_n += 1
         return self._cut_n
 
-    async def pause(self, n: int, near: bool):
+    async def pause(self, n: int, near: bool, words: bytes = b""):
         """She is silent, and the cloud reads what is said now (D315); the live AI goes on with her answer and knows nothing
-        of it. What comes of that is kept (`take_back`). near: it is the voice she is talking with, or nobody else is here."""
+        of it. What comes of that is kept (`take_back`). near: it is the voice she is talking with, or nobody else is here.
+        words: what was heard until now. They go with the message: as sound they would wait for the clock (`_pump_mic`)."""
         self._drop_sound, self._dropped, self._asking = True, [], True
         self._new_request, self._turn_t = True, 0.0
-        await self._tell({"type": "cut", "id": n, "paused": True, "near": near})
+        said = {"words": base64.b64encode(words[-128000:]).decode()} if len(words) >= 6400 else {}
+        await self._tell({"type": "cut", "id": n, "paused": True, "near": near, **said})
+        for i in range(0, 0 if said else len(words) - 1279, 1280):
+            await self.send_audio(words[i:i + 1280])
         await self._say_state("listening")
 
     def another(self) -> int:
@@ -179,6 +185,8 @@ class BoxVoice:
         """One 40 ms microphone frame. Kept until the talk is ready, then sent in order."""
         if self.talk is None or self.talk.ended is not None:
             return False
+        if self._ready_t and self._sent_s - (time.monotonic() - self._ready_t) > SPARE_S and not pcm16.strip(b"\0"):
+            return True                                    # silence, and we are ahead of the clock: room for words that hurry
         self._q.append(pcm16)
         return True
 
