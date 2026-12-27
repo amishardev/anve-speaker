@@ -21,11 +21,18 @@ def check(what, ok):
 class World:
     def __init__(self, folder):
         self.now, self.gone, self.silent, self.visual, self.mic, self.done = 1e9, False, False, "READY", "enabled", []
-        self.said = []
+        self.said, self.on, self.dead, self.alone, self.revived, self.back = [], "xhci-hcd.1", set(), True, [], True
         self.man = W.Watchman(gone=lambda: self.gone, silent=lambda: self.silent,
                               look=lambda: {"visual": self.visual, "dims": {"microphone": self.mic}},
                               port=lambda: Path("port"), replug=lambda _p: None, restart=lambda: None,
-                              say=self.said.append, clock=lambda: self.now, history=Path(folder) / "history")
+                              say=self.said.append, clock=lambda: self.now, history=Path(folder) / "history",
+                              on=lambda: self.on, dead=lambda: self.dead, alone=lambda _name: self.alone,
+                              revive=self.revive, was_on=Path(folder) / "controller")
+
+    def revive(self, name):
+        self.revived.append(name)
+        if self.back:
+            self.on, self.dead = name, self.dead - {name}
 
     def go(self, seconds):
         for _ in range(int(seconds / W.EVERY)):
@@ -73,6 +80,30 @@ with tempfile.TemporaryDirectory() as folder:
     m = World(folder)
     m.silent, m.mic = True, "muted"
     check("not when its owner muted it", m.go(3600) == [])
+
+with tempfile.TemporaryDirectory() as folder:  # 27 Dec 2026: the kernel gave up on the microphone's USB controller
+    w = World(folder)
+    w.go(60)
+    w.on, w.dead = None, {"xhci-hcd.1"}
+    check("a dead controller is started again at the next look", w.go(30) == ["revive"] and w.revived == ["xhci-hcd.1"])
+    check("and then it's left alone", w.go(3600) == ["revive"])
+    w.on = None                 # no word of the kernel's: somebody may have pulled the plug
+    check("a plug that is only moved is waited for", w.go(60) == ["revive"])
+    check("a minute without it: tried", w.go(30) == ["revive"] * 2)
+    w.on, w.alone, w.back = None, False, False
+    check("never when the loudspeaker hangs on it too and nothing died", w.go(3600) == ["revive"] * 2)
+    w.dead = {"xhci-hcd.1"}
+    check("three times an hour at most", w.go(1800)[2:] == ["revive"] * 3 and "needs a person" in w.said[-1])
+    fresh = World(folder)       # started again without a microphone: it knows where it was
+    fresh.on = None
+    check("over a restart it remembers", fresh.go(90) == ["revive"] and fresh.revived == ["xhci-hcd.1"])
+
+with tempfile.TemporaryDirectory() as folder:
+    w = World(folder)
+    w.on = None                 # there never was a microphone here
+    check("nothing is known, nothing is done", w.go(3600) == [])
+    w.dead = {"xhci-hcd.0"}
+    check("but a dead one is found by the kernel's word", w.go(30) == ["revive"] and w.revived == ["xhci-hcd.0"])
 
 with tempfile.TemporaryDirectory() as folder:
     chip = Path(folder) / "config"

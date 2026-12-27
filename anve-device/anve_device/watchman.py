@@ -1,4 +1,4 @@
-"""The speaker's watchman: puts right two faults that only a person could mend before.
+"""The speaker's watchman: puts right three faults that only a person could mend before.
 
     sudo python3 anve_device/watchman.py          run (anve-watchman.service does)
     sudo python3 anve_device/watchman.py --once   what it sees now, changing nothing
@@ -12,6 +12,10 @@
 2. **The microphone comes back mute.** After dropping off USB for a moment it sent nothing but
    zeros (24 Dec 2026, 18:14) while the light said READY. The listener (cutin.py) says so in
    /run/anve/mic-silent; switching the microphone's USB port off and on again brings it back.
+3. **One of the two USB controllers dies.** The RP1 goes on, but the kernel gives up on the one
+   the microphone is on ("HC died", 27 Dec 2026, 19:38): it was gone for 48 minutes, with a red
+   light, until somebody asked. Taking that controller off its driver and giving it back brings
+   the microphone up again in five seconds. Whatever else hangs on the other one plays on.
 
 It needs nothing from the speaker's own program, and runs as root with the system's Python: a
 hung speaker mustn't take the watchman along."""
@@ -33,6 +37,9 @@ DEAD_FOR = 120.0                          # the chip has to be gone for this lon
 TALK_WAIT = 600.0                         # ...and a talk is waited for at most this long: with the chip gone there is no sound
 RESTARTS, WITHIN = 2, 6 * 3600.0
 REPLUGS, REPLUG_WITHIN, REPLUG_GAP = 3, 3600.0, 180.0
+DRIVER = Path("/sys/bus/platform/drivers/xhci-hcd")
+WAS_ON = Path("/var/lib/anve-device/microphone.controller")   # the controller it was last seen on, over a restart too
+MISSING_FOR = 60.0                        # without a word of the kernel's, somebody may only have moved the plug
 TALKING = {"CONNECTING", "LISTENING", "THINKING", "SPEAKING", "RECORDING"}
 
 
@@ -71,13 +78,54 @@ def replug(port: Path) -> None:
     port.write_text("1")
 
 
+def controller() -> str | None:
+    """The USB controller the microphone is on now ("xhci-hcd.1"); None while there is no microphone."""
+    port = microphone_port()
+    return next((part for part in port.parts if part.startswith("xhci-hcd.")), None) if port is not None else None
+
+
+def dead_controllers() -> set[str]:
+    """Those the kernel has given up on since it last brought them up."""
+    try:
+        said = subprocess.run(["dmesg", "--notime"], capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return set()
+    dead: set[str] = set()
+    for line in said.splitlines():
+        for part in line.replace(":", " ").split():
+            if part.startswith("xhci-hcd."):
+                if "HC died" in line:
+                    dead.add(part)
+                elif "new USB bus registered" in line:
+                    dead.discard(part)    # brought up again since
+    return dead
+
+
+def alone(name: str) -> bool:
+    """Whether nothing else hangs on that controller, such as the loudspeaker: then nobody hears it being restarted."""
+    return not any(one.name[:1].isdigit() and ":" not in one.name for one in Path(f"/sys/bus/platform/devices/{name}").glob("usb*/*-*"))
+
+
+def revive(name: str) -> None:
+    try:
+        (DRIVER / "unbind").write_text(name)
+    except OSError:
+        pass                              # it's off its driver already
+    time.sleep(3)
+    (DRIVER / "bind").write_text(name)
+
+
 class Watchman:
     def __init__(self, *, gone=chip_gone, silent=SILENT.exists, look=status, port=microphone_port, replug=replug,
                  restart=lambda: subprocess.run(["systemctl", "reboot"], check=False), say=print,
-                 clock=time.time, history: Path = HISTORY):
+                 clock=time.time, history: Path = HISTORY, on=controller, dead=dead_controllers, alone=alone,
+                 revive=revive, was_on: Path = WAS_ON):
         self.gone, self.silent, self.look, self.port = gone, silent, look, port
         self.replug, self.restart, self.say, self.clock = replug, restart, say, clock
         self.history = history
+        self.on, self.dead, self.alone, self.revive, self.was_on = on, dead, alone, revive, was_on
+        self.missing = None               # when the microphone was first found missing, with the chip there
+        self.revived: list[float] = []
         self.since = None                 # when the chip was first found gone
         self.replugged: list[float] = []
         self.told = ""
@@ -117,6 +165,9 @@ class Watchman:
             self.restart()
             return "restart"
         self.since = None
+        done = self._controller(now)
+        if done is not None:
+            return done
         if self.silent():
             muted = (self.look().get("dims") or {}).get("microphone") not in (None, "enabled")
             self.replugged = [at for at in self.replugged if now - at < REPLUG_WITHIN]
@@ -139,10 +190,49 @@ class Watchman:
         return ""
 
 
+    def _controller(self, now: float) -> str | None:
+        """The microphone's USB controller. None: the microphone is there, or nothing is known of where it was."""
+        there = self.on()
+        if there is not None:
+            self.missing = None
+            try:
+                if not self.was_on.exists() or self.was_on.read_text().strip() != there:
+                    self.was_on.parent.mkdir(parents=True, exist_ok=True)
+                    self.was_on.write_text(there)
+            except OSError:
+                pass                      # it's found by the kernel's word then
+            return None
+        self.missing = self.missing or now
+        try:
+            was = self.was_on.read_text().strip()
+        except OSError:
+            was = ""
+        dead = self.dead()
+        name = was if was in dead or not dead else sorted(dead)[0]
+        if not name:
+            return None
+        if name not in dead and (now - self.missing < MISSING_FOR or not self.alone(name)):
+            return ""
+        self.revived = [at for at in self.revived if now - at < REPLUG_WITHIN]
+        if self.revived and now - self.revived[-1] < REPLUG_GAP:
+            return ""
+        if len(self.revived) >= REPLUGS:
+            self._once("the microphone stays away after three tries: this needs a person")
+            return ""
+        self.revived.append(now)
+        self.say(f"the microphone is gone{' and its USB controller died' if name in dead else ''}: {name} is started again")
+        try:
+            self.revive(name)
+        except OSError as error:
+            self.say(f"that didn't work: {error}")
+        return "revive"
+
+
 def main() -> None:
     if "--once" in sys.argv:
         print(f"the input chip answers: {not chip_gone()}; the microphone is silent: {SILENT.exists()}; "
-              f"its port: {microphone_port()}; the speaker says: {status().get('visual')}")
+              f"its port: {microphone_port()}, on {controller()}; dead controllers: {sorted(dead_controllers()) or 'none'}; "
+              f"the speaker says: {status().get('visual')}")
         return
     watchman = Watchman(say=lambda words: print(words, flush=True))
     while True:
