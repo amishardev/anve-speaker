@@ -94,6 +94,9 @@ class BoxVoice:
         self._cloud_ends = False                           # `ready` said ends: "cloud" (part C, D103)
         self.cuts = False                                  # `ready` said cut: 1 (part C, D280): the cloud never stops
                                                            # her by itself; this speaker says when somebody speaks over her
+        self.pauses = False                                # `ready` said pause: 1 (part C, D315): the cloud reads what was said
+                                                           # over her first, and the live AI hears it only if it was for her
+        self._asking = False                               # ...and this is going on now: what comes of her answer is kept
         self.songs = False                                 # `ready` said music: true (D313): ANVE plays songs here
         self._lost_at = 0.0                                # when the talk's line broke, until it is back
         self._cut_n = 0                                    # the number of the last such moment in this talk
@@ -143,7 +146,7 @@ class BoxVoice:
     def take_back(self) -> bytes:
         """Nobody had spoken after all (cutin.py): the rest of the answer, as far as it came meanwhile.
         What still comes is heard again."""
-        rest, self._dropped, self._drop_sound = b"".join(self._dropped), [], False
+        rest, self._dropped, self._drop_sound, self._asking = b"".join(self._dropped), [], False, False
         return rest
 
     def hold(self) -> int:
@@ -152,6 +155,14 @@ class BoxVoice:
         self._drop_sound, self._dropped = True, []
         self._cut_n += 1
         return self._cut_n
+
+    async def pause(self, n: int, near: bool):
+        """She is silent, and the cloud reads what is said now (D315); the live AI goes on with her answer and knows nothing
+        of it. What comes of that is kept (`take_back`). near: it is the voice she is talking with, or nobody else is here."""
+        self._drop_sound, self._dropped, self._asking = True, [], True
+        self._new_request, self._turn_t = True, 0.0
+        await self._tell({"type": "cut", "id": n, "paused": True, "near": near})
+        await self._say_state("listening")
 
     def another(self) -> int:
         """A number for a question to ANVE Box about somebody else's words, while she talks on."""
@@ -176,7 +187,7 @@ class BoxVoice:
     async def _open(self, opening: str = "", cut: int | None = None, told: bool = False):
         if self.talk is not None and self.talk.ended is None:
             # woken again inside a talk (talking over ANVE): the same talk goes on
-            self._drop_sound, self._dropped = True, []
+            self._drop_sound, self._dropped, self._asking = True, [], False
             self._new_request = True
             self._turn_t = 0.0
             if self.cuts and not told:
@@ -203,13 +214,16 @@ class BoxVoice:
         self._drop_sound, self._new_request, self._heard_any = False, True, False
         self._last_heard = self._turn_t = 0.0
         self._cloud_ends = False
-        self.cuts, self._cut_n = False, 0
+        self.cuts = self.pauses = self._asking = False
+        self._cut_n = 0
         try:
-            try:
-                talk = self._factory(self.cloud, self.identity, on_sound=self._on_sound, on_event=self._on_event,
-                                     cut=True, **extra)
-            except TypeError:                                # an older copy: the cloud then stops her by itself
-                talk = self._factory(self.cloud, self.identity, on_sound=self._on_sound, on_event=self._on_event, **extra)
+            for more in ({"cut": True, "pause": True}, {"cut": True}, {}):      # an older copy knows less of it
+                try:
+                    talk = self._factory(self.cloud, self.identity, on_sound=self._on_sound, on_event=self._on_event, **more, **extra)
+                    break
+                except TypeError:
+                    if not more:
+                        raise
         except TypeError:
             log.warning("this copy of the team's anvebox_agent doesn't know %s: copy it again", ", ".join(extra))
             return False
@@ -386,6 +400,7 @@ class BoxVoice:
             self._ready_t = time.monotonic()
             self._cloud_ends = ev.get("ends") == "cloud"
             self.cuts = ev.get("cut") == 1
+            self.pauses = self.cuts and ev.get("pause") == 1
             self.songs = ev.get("music") is True
             if isinstance(ev.get("log"), str):             # a test box: this talk is logged (talklog.py, D282)
                 await self._emit({"type": "log", "talk": ev["log"]})
@@ -403,7 +418,9 @@ class BoxVoice:
         elif t == "heard":
             self._last_heard, self._heard_any = time.monotonic(), True
             self._turn_t = 0.0
-            if self._new_request or self._state == "speaking":
+            if self._asking:
+                pass                                         # late words from before her answer: that one isn't over
+            elif self._new_request or self._state == "speaking":
                 self._new_request, self._drop_sound = False, False
                 await self._say_state("listening")           # a new request: main clears its text
             await self._emit({"type": "transcript.in", "text": ev.get("text") or ""})
@@ -413,12 +430,12 @@ class BoxVoice:
         elif t == "said":
             await self._emit({"type": "transcript.out", "text": ev.get("text") or ""})
         elif t == "interrupted":
-            self._drop_sound = False
+            self._drop_sound = self._asking = False
             await self._emit({"type": "stop_audio"})
             await self._say_state("listening")
         elif t == "turn":
             self._said.clear()
-            self._drop_sound = False
+            self._drop_sound = self._asking                  # paused, and the live AI has finished: the rest is here
             self._new_request = True
             self._turn_t = time.monotonic()
             await self._emit({"type": "turn.done"})
@@ -437,7 +454,11 @@ class BoxVoice:
         elif t == "cut":
             # D314: nobody wanted anything of her, and she goes on (real: false); or what somebody else said was for
             # her after all (real: true)
-            await self._emit({"type": "cut", "id": ev.get("id"), "real": ev.get("real")})
+            if self._asking and ev.get("real") is True:
+                self._asking = False
+                if ev.get("rest") is False:                  # nothing of the old answer is still to come (D315)
+                    self._drop_sound = False
+            await self._emit({"type": "cut", "id": ev.get("id"), "real": ev.get("real"), **({"why": ev["why"]} if "why" in ev else {})})
         elif t == "others":
             # D314: what was said just now wasn't meant for ANVE: other people are in the room
             await self._emit({"type": "others"})

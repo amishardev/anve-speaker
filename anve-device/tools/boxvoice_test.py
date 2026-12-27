@@ -19,9 +19,10 @@ class FakeTalk:
     made, refusals = [], []
 
     cuts = False                                            # does this cloud listen when the speaker pauses her? (D280)
+    reads = False                                           # ...and read first what was said? (D315)
 
-    def __init__(self, cloud, identity, *, on_sound=None, on_event=None, again=None, cut=False):
-        self.on_sound, self.on_event, self.again, self.cut = on_sound, on_event, again, cut
+    def __init__(self, cloud, identity, *, on_sound=None, on_event=None, again=None, cut=False, pause=False):
+        self.on_sound, self.on_event, self.again, self.cut, self.pause = on_sound, on_event, again, cut, pause
         self.ready, self.ended, self.sent, self.hung_up, self.told = asyncio.Event(), None, [], False, []
         self._done = asyncio.Event()
         self.refuse, self.broken = FakeTalk.refusals.pop(0) if FakeTalk.refusals else None, False
@@ -37,7 +38,8 @@ class FakeTalk:
             self.ended = self.refuse
             return self.ended
         self.ready.set()
-        await self.on_event({"type": "ready", "limit": 600, **({"cut": 1} if self.cut and FakeTalk.cuts else {})})
+        await self.on_event({"type": "ready", "limit": 600, **({"cut": 1} if self.cut and FakeTalk.cuts else {}),
+                             **({"pause": 1} if self.pause and FakeTalk.reads else {})})
         await self._done.wait()
         if self.broken:                                     # the line: no message from the cloud, nothing
             self.ended = {"type": "ended", "reason": "dropped", "text": "The internet connection dropped.", "seconds": 0}
@@ -296,7 +298,48 @@ async def main():
     check("a question about somebody else's words has a number of its own", bv.another() == number + 1)
     await t.on_event({"type": "others"})
     check("other people are in the room: the speaker is told", {"type": "others"} in got)
-    FakeTalk.cuts = False
+
+    # a cloud that reads first what was said over her (ANVE Box D315)
+    check("a cloud that can't read what was said: the speaker knows", bv.pauses is False)
+    await bv._hang_up()
+    await asyncio.sleep(0.2)
+    FakeTalk.reads = True
+    got.clear(); sound.clear()
+    await bv.send({"type": "wake"})
+    t = FakeTalk.made[-1]
+    await asyncio.sleep(0.4)
+    check("one that can: the speaker says that it pauses her, and is answered", t.pause is True and bv.pauses is True and bv.cuts is True)
+    await t.on_event({"type": "heard", "text": "tell me about cows"})
+    await t.on_sound(b"\x01\x00" * 100)
+    number = bv.hold()
+    await bv.pause(number, True)
+    check("she is paused: the cloud is told so, and the microphone opens", t.told[-1] == {"type": "cut", "id": number, "paused": True, "near": True} and states()[-1] == "listening")
+    await t.on_sound(b"\x02\x00" * 100)
+    await t.on_event({"type": "heard", "text": "...late"})
+    await t.on_event({"type": "turn"})
+    await t.on_sound(b"\x03\x00" * 100)
+    check("meanwhile the live AI goes on with her answer, and ends it: all of it is kept, none is played", len(sound) == 1)
+    await t.on_event({"type": "cut", "id": number, "real": False, "why": "agreed"})
+    check("no words for her: the speaker hears why", got[-1] == {"type": "cut", "id": number, "real": False, "why": "agreed"})
+    check("...and gets all that came meanwhile", bv.take_back() == b"\x02\x00" * 100 + b"\x03\x00" * 100)
+    await t.on_sound(b"\x04\x00" * 100)
+    check("...and what comes after is played again", len(sound) == 2)
+    for rest in (True, False):
+        await t.on_event({"type": "heard", "text": "aur batao"})
+        await t.on_sound(b"\x05\x00" * 100)
+        n = len(sound)
+        number = bv.hold()
+        await bv.pause(number, False)
+        await t.on_event({"type": "cut", "id": number, "real": True, "rest": rest})
+        await t.on_sound(b"\x06\x00" * 100)
+        if rest:
+            check("words for her: the end of the old answer, still on its way, is never heard", len(sound) == n)
+            await t.on_event({"type": "interrupted"})
+            await t.on_sound(b"\x07\x00" * 100)
+            check("...and the new one is", len(sound) == n + 1)
+        else:
+            check("...nothing of the old one was left: the new one is heard at once", len(sound) == n + 1)
+    FakeTalk.cuts = FakeTalk.reads = False
 
     await bv.close()
     await runner

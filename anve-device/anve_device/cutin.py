@@ -409,7 +409,8 @@ class Sure:
     from what they asked. (After half a second a voice says little, 0.77 of 1; after a second 0.88, after two 0.96. Nine
     of ten of the one stop her, and a quarter of the others, most of whom are let go again: main._somebody_else.)
 
-    `feed` is given what the judge says and returns what to pass on, or None: (word, why, the step in which it began)."""
+    `feed` is given what the judge says and returns what to pass on, or None: (word, why, the step in which it began).
+    "ask": it isn't clear yet, but it is speech: whoever can read it quickly may do so meanwhile (ANVE Box, D315)."""
 
     #: How alike it has to be for "it is them", by how long they have spoken (s)...
     SAME = (0.6, 0.33), (0.9, 0.30), (1.2, 0.28), (99, 0.27)
@@ -489,6 +490,8 @@ class Sure:
                 self.now = None
                 self.heard.clear()
                 return *word, since
+            if alike is not None and (speech is None or speech > self.HINT):
+                return "ask", "whose voice isn't clear yet", since
         return None
 
 
@@ -627,7 +630,7 @@ def run(mic: str, speaker: str, net: str, state: str | None, keep: str | None, c
     tape: list[bytes] = []                      # the last 6 s, only with --keep
     recorder = Recorder(clips)
     sure = Sure()
-    kept_at, count, sentence = None, {"lower": 0, "stop": 0, "back": 0, "other": 0}, None
+    kept_at, count, sentence = None, {"lower": 0, "stop": 0, "back": 0, "other": 0, "ask": 0}, None
     fd, have, busy, steps, told, silent = record.stdout.fileno(), b"", 0.0, 0, time.monotonic(), -1  # -1: nothing heard yet
     orders = [] if sys.stdin is None or sys.stdin.isatty() else [sys.stdin.fileno()]
     try:
@@ -708,7 +711,8 @@ def run(mic: str, speaker: str, net: str, state: str | None, keep: str | None, c
                     if clips:
                         note["n"] = ears.numbers()
                     print(json.dumps(note), flush=True)
-                    log.info("%s: %s (%.0f %% sure that it is somebody, began %.2f s ago)", do, why, ears.p * 100, note["ago"])
+                    if do != "ask":
+                        log.info("%s: %s (%.0f %% sure that it is somebody, began %.2f s ago)", do, why, ears.p * 100, note["ago"])
                     if keep:
                         kept_at = ears.k + 50
                 whole = sentence.feed(ears.k, ears.p) if sentence else None
@@ -736,7 +740,7 @@ def run(mic: str, speaker: str, net: str, state: str | None, keep: str | None, c
             ears.follow.log.clear()
             if time.monotonic() - told > 600:
                 log.info("%.0f %% of one core; her voice goes down by %.0f dB; %d suspicions, %d stops, %d of them nothing, %d others",
-                         busy / (steps * 0.02) * 100, np.median(ears.took) if ears.took else 0, *count.values())
+                         busy / (steps * 0.02) * 100, np.median(ears.took) if ears.took else 0, *list(count.values())[:4])
                 told, busy, steps = time.monotonic(), 0.0, 0
     finally:
         if record.poll() is None:
@@ -790,7 +794,7 @@ def main() -> int:
 
 class CutIn:
     """Keeps the program above running next to the speaker and passes its words on:
-    `on_word({"do": "lower" | "back" | "somebody" | "stop" | "other", "ago": seconds since the person began, ...})` (only
+    `on_word({"do": "lower" | "back" | "somebody" | "stop" | "other" | "ask", "ago": seconds since the person began, ...})` (only
     after "stop" is she to be silent), and after each answer
     `{"do": "level", "db": how loud she arrived at the microphone, "top": the share of it at its very limit}`; with
     "stop" and "other" come the person's `words` so far, and `hers`: what she was saying meanwhile (16 kHz PCM16, base64),

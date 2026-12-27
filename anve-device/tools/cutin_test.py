@@ -693,6 +693,87 @@ async def test_speaker_side():
     again()
     await on_json({"type": "others"})
     check("the cloud says that words were for somebody else: the listener looks closer", asked == [{"company": True}] and d.company_until > time.monotonic() + 500)
+
+    print("...with an ANVE Box that reads first what was said (D315)")
+    for name in ("_ask", "_until_known", "_was_said"):
+        setattr(d, name, getattr(Device, name).__get__(d))
+    d.NEAR, d.QUIET_S, d.KNOWN_S, d.alike, d.wary_until = Device.NEAR, 0.1, 0.6, None, 0.0
+
+    async def pause(n, near):
+        told.append({"type": "cut", "id": n, "paused": True, "near": near})
+        kept.clear()
+    d.client.pauses, d.client.pause = True, pause
+    stop = {"do": "stop", "ago": 0.6, "words": speech, "hers": speech}
+    again()
+    at = d.index
+    await d.on_cut_in({**stop, "why": "speech"})
+    number = d.left["id"]
+    check("she is paused, and only the cloud hears of it, with their words from the first one",
+          not p.active and len(sent) == 10 and d.send_from == at and d.streaming and told == [{"type": "cut", "id": number, "paused": True, "near": True}], str(told))
+    await asyncio.sleep(0.2)
+    check("they are silent: it is told so", told[-1] == {"type": "cut", "id": number, "quiet": True}, str(told))
+    d.voiced += 1
+    await asyncio.sleep(0.06)
+    check("...and that they go on", told[-1] == {"type": "cut", "id": number, "quiet": False}, str(told))
+    await on_json({"type": "transcript.in", "text": "of before"})
+    kept[:] = [b"\x06\x00" * 1200]
+    await on_json({"type": "cut", "id": number, "real": False, "why": "nobody"})
+    check("nothing was said: she goes on from where she was, with all that came meanwhile",
+          d.left is None and p.active and p._queued >= len(answer) - 100 + 4800 + 2400 and len(d.mistakes) == 1, str(p._queued))
+    n = len(told)
+    await asyncio.sleep(0.2)
+    check("...and nothing more is said about it", len(told) == n)
+    d.reply_until = time.monotonic() + 9
+    await d.on_cut_in({**stop, "why": "speech"})
+    await on_json({"type": "cut", "id": d.left["id"], "real": False, "why": "agreed"})
+    check("\"achha\" is no mistake of the listener's", p.active and len(d.mistakes) == 1 and d.wary_until < time.monotonic())
+    again()
+    await d.on_cut_in({**stop, "why": "speech"})
+    await on_json({"type": "cut", "id": d.left["id"], "real": True})
+    await asyncio.sleep(0.3)
+    check("words for her: this answer is done with", d.left is None and not p.active and not says({"real": True}) and not says({"quiet": True}))
+    again()
+    await d.on_cut_in({**stop, "why": "speech"})
+    await asyncio.sleep(0.9)
+    check("no answer from the cloud, and silence: she goes on by herself", d.left is None and p.active and told[-1].get("resumed") is not None, str(told))
+    again()
+    await d.on_cut_in({**stop, "why": "speech"})
+    for _ in range(22):
+        d.voiced += 1
+        await asyncio.sleep(0.04)
+    check("no answer, and they are still speaking: the live AI is to hear them", d.left is None and not p.active and says({"real": True}) != [], str(told))
+    again()
+    d.company_until = time.monotonic() + 99
+    await d.on_cut_in({**stop, "why": "the same voice (0.35 after 0.5 s)", "like": 0.35})
+    check("in company, a voice that is only a little like the one she is talking with: that is said too", told[0]["near"] is False)
+    again()
+    d.company_until = time.monotonic() + 99
+    await d.on_cut_in({**stop, "why": "the same voice (0.61 after 0.8 s)", "like": 0.61})
+    check("...and a voice that is surely it", told[0]["near"] is True)
+    for word in ({"do": "ask", "why": "whose voice isn't clear yet"}, {"do": "stop", "why": "probably the same voice (0.24)"}, {"do": "other", "why": "another voice (0.05)"}):
+        again()
+        await d.on_cut_in({**stop, **word, "like": 0.24})
+        await asyncio.sleep(0.05)
+        check(f"{word['why']}: she talks on while it is read", p.active and d.left is None and len(told) == 1 and told[0]["unsure"] is True and told[0]["like"] == 0.24, str(told)[:90])
+    d.index += 777
+    await on_json({"type": "cut", "id": told[0]["id"], "real": True})
+    await asyncio.sleep(0.3)
+    check("...they were for her: she stops, and the live AI hears them without being asked again",
+          not p.active and d.left is None and len(sent) == 10 and [m.get("paused") or m.get("real") for m in told if "unsure" not in m] == [True, True], str(told)[-200:])
+    again()
+    for _ in range(2):
+        d.reply_until = time.monotonic() + 9
+        await d.on_cut_in({**stop, "why": "speech"})
+        await on_json({"type": "cut", "id": d.left["id"], "real": False, "why": "nobody"})
+    d.reply_until, n = time.monotonic() + 9, len(told)
+    await d.on_cut_in({**stop, "why": "speech"})
+    await asyncio.sleep(0.05)
+    check("twice for nothing: she isn't deaf, but talks on while what is said is read", p.active and d.left is None and d._may_cut_in() and told[n]["unsure"] is True, str(told[n:])[:90])
+    again()
+    d.wary_until, d.client.pauses = 0.0, False
+    await d.on_cut_in({**stop, "do": "ask", "why": "whose voice isn't clear yet"})
+    await asyncio.sleep(0.05)
+    check("a cloud that can't read it is not asked so early", told == [])
     p.flush()
 
 
@@ -722,6 +803,8 @@ def test_who():
         def of(self, x):
             return self.most
 
+    asks = []
+
     def told(company, alike, speech, length, on=True, ends=None):
         """What comes of somebody who speaks for `length` steps: (word, after how many steps)."""
         sure = C.Sure(Whose(), Speech(), Aside())
@@ -729,7 +812,10 @@ def test_who():
         sure.company, sure.speech.most = company, speech
         ears = types.SimpleNamespace(since=100, k=117, p=0.99, speaking=True, words=lambda since: b"\0\0" * 16000)
         word = sure.feed("stop", ears)
-        while word is None and ears.k < 400:
+        asks.clear()
+        while (word is None or word[0] == "ask") and ears.k < 400:
+            if word:
+                asks.append(ears.k - 100)
             ears.k += 1
             ears.p = 0.99 if ears.k < 100 + length else 0.0
             ears.speaking = ends is None or ears.k < ends
@@ -742,6 +828,7 @@ def test_who():
     check("in company: the voice she is talking with stops her", told(True, 0.45, 0.9, 60) == ("stop", 25))
     check("...which may take a second to be known", told(True, lambda k: 0.1 if k < 50 else 0.35, 0.9, 90) == ("stop", 55), str(told(True, lambda k: 0.1 if k < 50 else 0.35, 0.9, 90)))
     check("another voice doesn't", told(True, 0.05, 0.9, 60)[0] == "other")
+    check("...and while it isn't clear, it may be read (ANVE Box, D315)", asks and all(1.0 > at / 50 >= 0.5 or at in (55, 72) for at in asks), str(asks))
     check("a voice that isn't quite clear counts once they have finished", told(True, 0.25, 0.9, 40) == ("stop", 55), str(told(True, 0.25, 0.9, 40)))
     check("a noise in company is nothing either", told(True, 0.05, 0.1, 40)[0] == "back")
     check("her answer ends meanwhile: nothing is left to protect", told(True, 0.05, 0.9, 60, ends=140) == ("stop", 40), str(told(True, 0.05, 0.9, 60, ends=140)))

@@ -44,11 +44,14 @@ ANVE reply -> jitter buffer -> echo-cancel sink -> Bluetooth speaker
 
 **Speaking over ANVE** (`[wake] cut_in = true`; off by default). A small program of its own (`anve_device/cutin.py`)
 records the plain microphone and what goes to the speaker in one stream, takes ANVE's voice out (`follow.py`; it only
-subtracts, so the person stays whole) and listens to what is left with a very small network (`cutin.npz`). At the
-first suspicion her voice goes down a little (5 dB); if it still sounds like a person a moment later she stops, the same talk
-goes on, and the person's words are sent from the first one. If it was only a noise she comes back, or takes up her
-answer where she stopped. Nothing is sent or kept to decide this; `cut_in_keep = "<folder>"` keeps 6 s of sound around
-each decision, for tests only. About a third of one core of the Pi 5. Test: `python tools/cutin_test.py`.
+subtracts, so the person stays whole) and listens to what is left with a very small network (`cutin.npz`). She talks on
+until it is certain that somebody speaks, half a second as a rule; when other people are in the room their voices are
+compared with the one she is talking with (`whose.py`). Then she is silent, and what is left of her answer is kept. An ANVE
+Box cloud that can read what was said (its D315) says after about half a second whether there were words for her. There
+were: the live AI hears them from the first one, and answers. There were none, or only "achha": she goes on where she was,
+in the same voice, and the live AI never knew. Whoever else speaks is read while she talks on, so anybody's "ruko" stops
+her. `cut_in_keep = "<folder>"` keeps 6 s of sound around each decision, for tests only. About a third of one core of the
+Pi 5. Test: `python tools/cutin_test.py`.
 
 Only a voice at most 12 dB softer than the person who asked counts (`Listener.NEAR`), so a colleague across the room does
 not stop her. Words said just as she ends are passed on whole. If she does not stop, look at these first (each happened

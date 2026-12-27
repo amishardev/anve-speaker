@@ -95,6 +95,7 @@ class VoiceTalk:
         opening: str | None = None,
         again: str | None = None,
         cut: bool = False,
+        pause: bool = False,
     ) -> None:
         """notice: the job the cloud asked this box to tell (notice.show, D101):
         ANVE then says how it ended first, before the person speaks.
@@ -103,12 +104,15 @@ class VoiceTalk:
         more, "listening" when there are none.
         cut (D280): this box decides itself when somebody speaks over ANVE, and
         says so with `tell`. The live AI then never stops her by itself. The
-        cloud's `ready` says "cut": 1 when it will listen."""
+        cloud's `ready` says "cut": 1 when it will listen.
+        pause (D315, with cut): it only pauses her and keeps the rest of her
+        answer, and the cloud finds out what was said. `ready` says "pause": 1."""
         self.url = voice_url(cloud_url)
         self.notice = notice
         self.opening = opening  # protocol 2: the token from the cloud's `listen`, so ANVE speaks first
         self.again = again
         self.cut = cut
+        self.pause = pause
         self.identity = identity
         self.on_sound = on_sound
         self.on_event = on_event
@@ -192,6 +196,8 @@ class VoiceTalk:
                     hello["again"] = self.again
                 if self.cut:
                     hello["cut"] = 1
+                    if self.pause:
+                        hello["pause"] = 1
                 await ws.send(json.dumps(hello))
                 steps["hello"] = time.monotonic()
                 async for message in ws:
