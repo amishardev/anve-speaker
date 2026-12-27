@@ -343,7 +343,7 @@ class Follow:
     def _look_for_her(self, new: np.ndarray, x: np.ndarray):
         speaking = np.mean(new[0] * new[0]) > 1e-6 and (self.found != "again" or self._voice())
         self.active += int(speaking)
-        if self.found == "again" and speaking and self.active in (13, 18, 24, 32, 42, 55, 70):
+        if self.found == "again" and speaking and self.active in (6, 10, 14, 18, 24, 32, 42, 55, 70):
             later, fit, _ = self._skipped(800)
             if fit > 0.78:                                            # the room of the last talk
                 self.when += later
