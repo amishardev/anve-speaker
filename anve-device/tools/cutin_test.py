@@ -396,7 +396,7 @@ async def test_speaker_side():
     d = types.SimpleNamespace(playback=p, reply_until=time.monotonic() + 9, srv={"cloud": 1, "s": "speaking"}, muted=False, ptt=False,
                               recording=False, meeting=None, _media_loud=lambda: False, stats={"cut_ins": 0}, index=160000, cut=None, voiced=100, doubt=0.0, kept_back=[],
                               mistakes=[], deaf_until=0.0, left=None, unsure={}, answers=1, company_until=0.0, room_talk=[], talking=True, cutin=None,
-                              send_from=None, streaming=False, wake_t=0.0, segmenter=types.SimpleNamespace(reset=lambda: None), look=lambda: None,
+                              send_from=None, streaming=False, wake_t=0.0, segmenter=types.SimpleNamespace(reset=lambda: None), look=lambda: None, screen=None,
                               client=types.SimpleNamespace(send=client_send, take_back=lambda: b"\x05\x00" * 2400))
     sent = []
     d.trail = types.SimpleNamespace(on=False, note=lambda *a, **k: None, clip=lambda *a, **k: None)

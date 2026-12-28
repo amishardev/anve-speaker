@@ -13,7 +13,8 @@ messages to this machine, that are simply lost when nobody listens. Nothing here
     tools, about, move      what the cloud says she is doing, why it opened a talk, what she shows
 
 It answers each state with whether somebody can see her ("here"): then this box tells the cloud that it
-has a screen (boxvoice.py), and she may use it.
+has a screen (boxvoice.py), and she may use it. And with what she was doing there before somebody turned
+to her ("doing": having tea, say), so that she knows it herself when she is asked.
 
 `Both` lets the light and the screen be told in one go, where the speaker's code speaks of `ring`.
 """
@@ -47,7 +48,7 @@ class Screen:
         self._meeting_at: float | None = None
         self._last: dict | None = None
         self._level_at = 0.0
-        self.language, self.making = "", ""
+        self.language, self.making, self.doing = "", "", ""
         self._stop = threading.Event()
         threading.Thread(target=self._beat, args=(every,), name="anve-screen", daemon=True).start()
 
@@ -156,6 +157,7 @@ class Screen:
                     here = json.loads(self.sock.recv(2000))
                     if isinstance(here, dict) and here.get("t") == "here" and here.get("page") is True:
                         self._seen_at = time.monotonic()
+                        self.doing = str(here.get("doing") or "")[:20]
             except (OSError, ValueError):
                 pass
 

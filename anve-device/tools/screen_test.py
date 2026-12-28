@@ -57,8 +57,8 @@ class Ear:
             pass
         self.sock.settimeout(0.5)
 
-    def here(self, page=True):
-        self.sock.sendto(json.dumps({"t": "here", "page": page}).encode(), self.sender)
+    def here(self, page=True, **more):
+        self.sock.sendto(json.dumps({"t": "here", "page": page, **more}).encode(), self.sender)
 
 
 def device(**more):
@@ -82,7 +82,10 @@ def told():
     check("nobody has seen her yet", not s.on)
     ear.here()
     time.sleep(0.5)
-    check("a page that shows her makes the screen on", s.on)
+    check("a page that shows her makes the screen on", s.on and s.doing == "")
+    ear.here(doing="make_tea")
+    time.sleep(0.5)
+    check("what she was doing there when she was called", s.doing == "make_tea")
     ear.empty()
     d.srv, d._look, d.tool_pending = {"s": "listening", "cloud": 1}, "listening", True
     s.set()
@@ -144,6 +147,9 @@ async def hello():
     v.screen = lambda: True
     v._call()
     check("the cloud hears of a screen only when somebody can see her", "screen" not in asked[0] and asked[1].get("screen") is True and asked[1]["cut"])
+    v.doing = lambda: "make_tea"
+    v._call()
+    check("and of what she was doing there", "doing" not in asked[1] and asked[2].get("doing") == "make_tea" and asked[2]["screen"])
 
     class Old(Talk):
         def __init__(self, cloud, identity, *, on_sound=None, on_event=None, cut=False, pause=False):

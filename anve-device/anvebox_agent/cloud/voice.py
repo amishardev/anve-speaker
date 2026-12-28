@@ -97,6 +97,7 @@ class VoiceTalk:
         cut: bool = False,
         pause: bool = False,
         screen: bool = False,
+        doing: str = "",
     ) -> None:
         """notice: the job the cloud asked this box to tell (notice.show, D101):
         ANVE then says how it ended first, before the person speaks.
@@ -108,7 +109,9 @@ class VoiceTalk:
         cloud's `ready` says "cut": 1 when it will listen.
         pause (D315, with cut): it only pauses her and keeps the rest of her
         answer, and the cloud finds out what was said. `ready` says "pause": 1.
-        screen (D330): somebody can see her on this box's own screen now."""
+        screen (D330): somebody can see her on this box's own screen now.
+        doing (D335, with screen): the move of hers that was on it when she was
+        called, by the cloud's name for it, so that she knows what she was at."""
         self.url = voice_url(cloud_url)
         self.notice = notice
         self.opening = opening  # protocol 2: the token from the cloud's `listen`, so ANVE speaks first
@@ -116,6 +119,7 @@ class VoiceTalk:
         self.cut = cut
         self.pause = pause
         self.screen = screen
+        self.doing = doing
         self.identity = identity
         self.on_sound = on_sound
         self.on_event = on_event
@@ -203,6 +207,8 @@ class VoiceTalk:
                         hello["pause"] = 1
                 if self.screen:
                     hello["screen"] = 1
+                    if self.doing:
+                        hello["doing"] = self.doing
                 await ws.send(json.dumps(hello))
                 steps["hello"] = time.monotonic()
                 async for message in ws:

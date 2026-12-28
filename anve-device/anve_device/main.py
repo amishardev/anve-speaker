@@ -2041,6 +2041,7 @@ class Device:
             self.screen = Screen(self, self.cfg["screen"]["port"])
             self.ring = Both(self.ring, self.screen)
             self.client.screen = lambda: self.screen.on
+            self.client.doing = lambda: self.screen.doing
         if buttons:
             try:
                 self._buttons(loop)

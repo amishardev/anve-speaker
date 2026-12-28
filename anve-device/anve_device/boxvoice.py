@@ -100,6 +100,7 @@ class BoxVoice:
                                                            # over her first, and the live AI hears it only if it was for her
         self._asking = False                               # ...and this is going on now: what comes of her answer is kept
         self.screen = lambda: False                        # can somebody see her on this box's screen? (screen.py)
+        self.doing = lambda: ""                            # ...and what was she doing there when she was called?
         self.songs = False                                 # `ready` said music: true (D313): ANVE plays songs here
         self._lost_at = 0.0                                # when the talk's line broke, until it is back
         self._cut_n = 0                                    # the number of the last such moment in this talk
@@ -227,6 +228,7 @@ class BoxVoice:
         self._cut_n = 0
         try:
             seen = [{"cut": True, "pause": True, "screen": True}] if self.screen() else []
+            seen = [{**seen[0], "doing": self.doing()}, *seen] if seen and self.doing() else seen
             for more in (*seen, {"cut": True, "pause": True}, {"cut": True}, {}):      # an older copy knows less of it
                 try:
                     talk = self._factory(self.cloud, self.identity, on_sound=self._on_sound, on_event=self._on_event, **more, **extra)
