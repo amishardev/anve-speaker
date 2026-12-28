@@ -108,7 +108,7 @@ class VoiceTalk:
         cloud's `ready` says "cut": 1 when it will listen.
         pause (D315, with cut): it only pauses her and keeps the rest of her
         answer, and the cloud finds out what was said. `ready` says "pause": 1.
-        screen (D329): somebody can see her on this box's own screen now."""
+        screen (D330): somebody can see her on this box's own screen now."""
         self.url = voice_url(cloud_url)
         self.notice = notice
         self.opening = opening  # protocol 2: the token from the cloud's `listen`, so ANVE speaks first
