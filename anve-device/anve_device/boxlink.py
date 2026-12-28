@@ -600,6 +600,7 @@ async def run(cfg: dict):
         except (NotImplementedError, RuntimeError):
             pass
     told = None
+    screen = Mirror(cfg["screen"]["port"]) if cfg["screen"]["enabled"] else None
     note = STATE_DIR / RESET_NOTE
     while not stop.is_set():
         if note.exists():
@@ -612,6 +613,8 @@ async def run(cfg: dict):
             except OSError:
                 pass
         agent.tick()
+        if screen is not None:                            # the box's own screen says so when there is no way to ANVE
+            screen.send({"t": "mode", "mode": agent.state.value})
         if link.last_problem != told:
             told = link.last_problem
             if told:

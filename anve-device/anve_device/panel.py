@@ -37,6 +37,7 @@ class Panel:
         r("POST", "/api/mute", p(api.h_mute))
         r("POST", "/api/stop", p(api.h_stop))
         r("POST", "/api/meeting", p(self.h_meeting))
+        r("POST", "/api/talk", p(self.h_talk))
 
     @staticmethod
     def _local(q):
@@ -79,6 +80,11 @@ class Panel:
         else:
             raise HttpError(400, "do_start_mark_or_stop")
         return {"ok": not why, "note": why, "recording": bool(d.meeting)}
+
+    async def h_talk(self, body, q):
+        """A touch of the box's screen: her name without a word, or "stop" while she speaks (main.Device.tap)."""
+        why = await self.api.dev.tap()
+        return {"ok": not why, "note": why}
 
     async def start(self):
         try:

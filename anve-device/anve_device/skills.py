@@ -33,6 +33,7 @@ from pathlib import Path
 import websockets
 
 from .first import first
+from .screen import session
 
 log = logging.getLogger("anve.skills")
 SINK = "anve_ec_sink"
@@ -281,6 +282,7 @@ class Browser:
     def __init__(self, port: int = 9223, profile: str | None = None):
         self.port = port
         self.not_mine = ""                            # part of the address of a page that isn't this one's (tube.py)
+        self.screen_page = "//127.0.0.1:8746/"        # her on the box's own screen: never led away, never paused
         self.profile = profile or str(Path.home() / ".anve-browser")
         self.proc = None
         self.playing = False
@@ -307,6 +309,12 @@ class Browser:
     async def ensure(self) -> bool:
         if await asyncio.to_thread(self._targets):
             return True
+        if session():                                 # the screen's own session starts this browser, and again if it stops
+            for _ in range(40):
+                await asyncio.sleep(0.5)
+                if await asyncio.to_thread(self._targets):
+                    return True
+            return False
         exe = shutil.which("chromium") or shutil.which("chromium-browser")
         if not exe:
             log.error("Chromium is not installed")
@@ -350,7 +358,8 @@ class Browser:
 
     async def cdp(self, method: str, params: dict | None = None, timeout: float = 15):
         page = next((t for t in await asyncio.to_thread(self._targets) if t.get("type") == "page"
-                     and not (self.not_mine and self.not_mine in t.get("url", ""))), None)
+                     and not (self.not_mine and self.not_mine in t.get("url", ""))
+                     and self.screen_page not in t.get("url", "")), None)
         if not page:
             raise RuntimeError("no browser page")
         async with websockets.connect(page["webSocketDebuggerUrl"], max_size=8 * 1024 * 1024,
@@ -458,7 +467,7 @@ class Browser:
     async def youtube(self, query: str) -> str:
         """Play what was asked for: a song from YouTube Music if one fits, otherwise the
         first result of a plain YouTube search. Returns its title."""
-        if not await self.ensure():
+        if session() or not await self.ensure():      # on the box's own screen only the cloud's player plays (tube.py)
             return ""
         try:
             found = await self.music(query)
@@ -538,7 +547,7 @@ class Browser:
         return bool(ok)
 
     async def open(self, url: str) -> bool:
-        if not await self.ensure():
+        if session() or not await self.ensure():
             return False
         await self.goto(url)
         if await self.js(self._REJECT):

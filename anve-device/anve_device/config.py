@@ -68,6 +68,8 @@ DEFAULTS = {
     # [leds] is the older built-in driver, used only when lumina is switched off.
     "lumina": {"enabled": True, "port": 8741, "dashboard_port": 8742},
     "leds": {"enabled": True, "count": 30, "brightness": 0.35},
+    # the box's own screen, if it has one: the program that draws it listens on this port (screen.py)
+    "screen": {"enabled": True, "port": 8745},
     # the link to the ANVE Box cloud (boxlink.py; github.com/ANVEAI/anve-box, protocol 1).
     # led: the Pi LED that plays the cloud's "blink" commands ("" = none)
     # cloud: the ANVE Box cloud on Google Cloud (box-cloud.example since 27 Nov 2026; the team's handoffs, D35-D39, D95-D98)

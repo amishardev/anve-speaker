@@ -170,7 +170,7 @@ class Device:
         # wait for them. Heard as stutter in music before this. The model's own worker
         # threads are created from this thread and inherit its priority.
         self.pool = ThreadPoolExecutor(1, thread_name_prefix="anve-wake", initializer=_be_nice)
-        self.ring = None
+        self.ring = self.screen = None                # the light; and her on the box's own screen (screen.py)
         # 15 s of processed 40 ms frames: (sample index, frame, speech?, silent?)
         self.buf: deque = deque(maxlen=375)
         self.turn = Turn(cfg["listen"]["start_s"], cfg["listen"]["pause_s"])
@@ -532,6 +532,8 @@ class Device:
         t = m.get("type")
         if self.app:
             self.app.on_server(m)
+        if self.screen:
+            self.screen.on_server(m)
         if t == "state":
             self.srv = {"s": m.get("s", "idle"), "cloud": m.get("cloud", 0),
                         "rec": m.get("rec", 0)}
@@ -1729,6 +1731,38 @@ class Device:
         self.segmenter.reset()
         self.look()
 
+    async def tap(self) -> str:
+        """A touch of the box's screen: the same as her name. While she speaks, or something rings, it stops that.
+        Returns why nothing happened, or ""."""
+        now = time.monotonic()
+        if now < self.alarm_until or now < self.reply_until or self.cut and self.cut.get("held"):
+            speaks = now >= self.alarm_until
+            self.alarm_until = self.reply_until = 0.0
+            self.cut = self.left = None
+            self.playback.flush()
+            if speaks:
+                log.info("stopped by a touch")
+                await self.client.send({"type": "interrupt"})
+            self.look()
+            return ""
+        if self.muted or self.meeting or not self.link:
+            return "muted" if self.muted else "a meeting is being recorded" if self.meeting else "no connection"
+        log.info("woken by a touch")
+        if self.body:
+            self.body.wake()
+        if self.media:
+            await self.media.duck()
+        self.playback.play(tone(EARCONS["wake"]))
+        self.chimed_at = self.wake_t = now
+        await self.client.send({"type": "wake", "word": self.cfg["wake"]["word"], "score": 1.0})
+        self.turn.start(waiting=True, loud_ok=not self._media_on())
+        self.send_from, self.streaming = self.index, True
+        self.segmenter.reset()
+        if self.ring:
+            self.ring.flash((255, 255, 255), 0.15)
+        self.look()
+        return ""
+
     # ---------- meetings (the ANVE Box cloud; meetings.py) ----------
 
     def _clip(self, name: str) -> bytes:
@@ -2002,6 +2036,11 @@ class Device:
                 self.ring = Ring(Strip(self.cfg["leds"]["count"], self.cfg["leds"]["brightness"]))
             except Exception as e:                           # noqa: BLE001
                 log.warning("LEDs unavailable (%s)", e)
+        if self.cfg["screen"]["enabled"]:
+            from .screen import Both, Screen
+            self.screen = Screen(self, self.cfg["screen"]["port"])
+            self.ring = Both(self.ring, self.screen)
+            self.client.screen = lambda: self.screen.on
         if buttons:
             try:
                 self._buttons(loop)

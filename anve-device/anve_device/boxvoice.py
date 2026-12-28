@@ -99,6 +99,7 @@ class BoxVoice:
         self.pauses = False                                # `ready` said pause: 1 (part C, D315): the cloud reads what was said
                                                            # over her first, and the live AI hears it only if it was for her
         self._asking = False                               # ...and this is going on now: what comes of her answer is kept
+        self.screen = lambda: False                        # can somebody see her on this box's screen? (screen.py)
         self.songs = False                                 # `ready` said music: true (D313): ANVE plays songs here
         self._lost_at = 0.0                                # when the talk's line broke, until it is back
         self._cut_n = 0                                    # the number of the last such moment in this talk
@@ -225,7 +226,8 @@ class BoxVoice:
         self.cuts = self.pauses = self._asking = False
         self._cut_n = 0
         try:
-            for more in ({"cut": True, "pause": True}, {"cut": True}, {}):      # an older copy knows less of it
+            seen = [{"cut": True, "pause": True, "screen": True}] if self.screen() else []
+            for more in (*seen, {"cut": True, "pause": True}, {"cut": True}, {}):      # an older copy knows less of it
                 try:
                     talk = self._factory(self.cloud, self.identity, on_sound=self._on_sound, on_event=self._on_event, **more, **extra)
                     break
@@ -410,6 +412,10 @@ class BoxVoice:
             self.cuts = ev.get("cut") == 1
             self.pauses = self.cuts and ev.get("pause") == 1
             self.songs = ev.get("music") is True
+            if isinstance(ev.get("language"), str):        # for the few fixed words on the screen
+                await self._emit({"type": "language", "language": ev["language"]})
+            if isinstance(ev.get("about"), str):           # the cloud opened this talk: something is ready, a reminder
+                await self._emit({"type": "about", "what": ev["about"]})
             if isinstance(ev.get("log"), str):             # a test box: this talk is logged (talklog.py, D282)
                 await self._emit({"type": "log", "talk": ev["log"]})
             if self._lost_at:                                # the line that broke is back
@@ -454,11 +460,14 @@ class BoxVoice:
             await self._emit({"type": "tool.result", "name": t, "ok": True, "status": "done"})
         elif t == "working":
             # ANVE is busy with something that takes a while: the soft thinking pulse
-            await self._emit({"type": "tool.call", "name": "working"})
+            await self._emit({"type": "tool.call", "name": "working", **({"tools": ev["tools"]} if ev.get("tools") else {})})
         elif t == "job":
             # ANVE Box (K7, D259): one of the person's long jobs (a deck, a document, a screen) is being
             # made, or no longer: the light's slow working layer over the listening glow
-            await self._emit({"type": "job", "running": ev.get("running") is True})
+            await self._emit({"type": "job", "running": ev.get("running") is True, **({"what": ev["what"]} if ev.get("what") else {})})
+        elif t == "move":
+            # her on the screen: she dances, waves, takes out her laptop (only where somebody can see her)
+            await self._emit({"type": "move", "move": ev.get("move")})
         elif t == "cut":
             # D314: nobody wanted anything of her, and she goes on (real: false); or what somebody else said was for
             # her after all (real: true)

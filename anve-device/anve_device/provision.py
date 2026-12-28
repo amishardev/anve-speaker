@@ -1019,6 +1019,7 @@ class Provision:
         else:
             log.info("this box is not set up yet (id %s)", self.id)
             await self._open("setup")
+        screen = asyncio.create_task(self._tell_screen())
         try:
             while True:
                 await asyncio.sleep(1 if self.dry else 20)
@@ -1029,8 +1030,24 @@ class Provision:
                 elif self.recovery and self.mode in ("normal", "recovery"):
                     await self._recovery_tick()
         finally:
+            screen.cancel()
             if srv is not None:
                 srv.close()
+
+    async def _tell_screen(self, port: int = 8745):
+        """The box's own screen shows the way in three steps: join this Wi-Fi, choose yours, joining it.
+        A small message each second, lost when there is no screen."""
+        line = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        line.setblocking(False)
+        while True:
+            if self.mode in ("setup", "recovery", "joining") or self.trial or self.again:
+                here = self._peers and time.monotonic() - self.last_request < 30        # a phone is on it
+                step = 3 if self.mode == "joining" else 2 if here else 1
+                try:
+                    line.sendto(json.dumps({"t": "setup", "step": step, "wifi": self.ssid}).encode(), ("127.0.0.1", port))
+                except OSError:
+                    pass
+            await asyncio.sleep(1)
 
 
 def main():

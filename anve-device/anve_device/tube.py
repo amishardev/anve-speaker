@@ -24,6 +24,8 @@ import urllib.request
 
 import websockets
 
+from .screen import session
+
 log = logging.getLogger("anve.tube")
 OWN_LEVEL = 35                     # YouTube's own volume: quiet enough to be talked over
 READY_S = 25.0                     # the page and YouTube's player in it, on a slow line
@@ -31,6 +33,7 @@ AGAIN_S = 60.0                     # between tries to have the page open while n
 START_S = 15.0                     # after the speaker starts, before the first
 FRESH_S = 6 * 3600.0               # a page older than this is loaded anew once nothing plays
 RESTARTS = 3                       # times an hour a song goes on by itself after its browser or page stopped
+FRAME_S = 12.0                     # until the box's own screen has put the player into its page
 FADE_S = 6.0                       # "off in 20 minutes" fades out
 ORDERS = ("play", "add", "pause", "resume", "stop", "next", "previous", "another", "seek", "repeat", "speed", "sleep")
 
@@ -115,6 +118,7 @@ class Tube:
         self._line: _Line | None = None
         self._run = self._sleeper = None
         self._frame = ""                               # YouTube's frame, as a DevTools session of its own
+        self.framed = False                            # the player is part of the box's own screen (screen.py)
         self._opened = 0.0
         self._tried = time.monotonic() - AGAIN_S + START_S
         self._loading = False                          # asked for, and not begun yet
@@ -195,8 +199,19 @@ class Tube:
         return (r.get("result") or {}).get("value")
 
     def _tab(self) -> dict | None:
+        """The player's page: a tab of its own, or a frame in the page of the box's own screen."""
         want = self.page.split("://", 1)[-1]
-        return next((t for t in self.browser._targets() if t.get("type") == "page" and want in t.get("url", "")), None)
+        there = [t for t in self.browser._targets() if want in t.get("url", "")]
+        frame = next((t for t in there if t.get("type") == "iframe"), None)
+        self.framed = frame is not None
+        return frame or next((t for t in there if t.get("type") == "page"), None)
+
+    async def _framed_tab(self) -> dict | None:
+        """The screen's page makes the frame by itself, a moment after it has opened."""
+        end = time.monotonic() + FRAME_S
+        while (tab := await asyncio.to_thread(self._tab)) is None and time.monotonic() < end:
+            await asyncio.sleep(0.5)
+        return tab
 
     def _new_tab(self) -> dict:
         address = f"http://127.0.0.1:{self.browser.port}/json/new?{urllib.parse.quote(self.page, safe=':/?=&')}"
@@ -221,8 +236,10 @@ class Tube:
             if not await self.browser.ensure():
                 return False
             try:
-                tab = await asyncio.to_thread(self._tab)
+                tab = await (self._framed_tab() if session() else asyncio.to_thread(self._tab))
                 found = tab is not None
+                if tab is None and session():
+                    raise OSError("the screen has no player")
                 tab = tab or await asyncio.to_thread(self._new_tab)
                 ws = await websockets.connect(tab["webSocketDebuggerUrl"], max_size=4 * 1024 * 1024, open_timeout=5,
                                               ping_interval=None)
@@ -237,7 +254,7 @@ class Tube:
                 await line.call("Runtime.addBinding", name="anveSays")
                 await line.call("Target.setAutoAttach", autoAttach=True, waitForDebuggerOnStart=False, flatten=True)
                 if found:                              # left by an earlier run of this program: begin anew
-                    await line.call("Page.navigate", url=self.page)
+                    await self._load(line)
                 if await self._hears(READY_S):
                     self._opened = time.monotonic()
                     log.info("the player's page is ready (%.1f s)", self._opened - self._tried)
@@ -248,11 +265,20 @@ class Tube:
             await self._drop()
             return False
 
+    async def _load(self, line: _Line):
+        """The player's page once more. A frame goes there by itself: DevTools' own ways are for whole tabs."""
+        if self.framed:
+            await line.call("Runtime.evaluate", expression="location.replace(%s)" % json.dumps(self.page))
+            await asyncio.sleep(0.5)
+        else:
+            await line.call("Page.navigate", url=self.page)
+
     async def _drop(self):
         line, self._line = self._line, None
         if line is not None:
             try:
-                await line.call("Page.close", timeout=2)
+                if not self.framed:
+                    await line.call("Page.close", timeout=2)
             except (ConnectionError, RuntimeError, asyncio.TimeoutError):
                 pass
             await line.ws.close()
@@ -300,7 +326,7 @@ class Tube:
             await self.ready()
         elif self._line is not None and self.now is None and now - self._opened > FRESH_S:
             self._opened = now
-            await self._quietly(self._line.call("Page.reload"))
+            await self._quietly(self._load(self._line))
 
     # ---------- how loud ----------
 
@@ -317,7 +343,8 @@ class Tube:
             return
         done = "no frame of its own"
         if self._frame:
-            done = await self._js(_LEVEL_JS % (round(self.gain, 5), "true" if self.muffled else "false", over), frame=True)
+            level = _LEVEL_JS.replace("'tiny', 'tiny'", "'small', 'small'") if self.framed else _LEVEL_JS       # somebody watches
+            done = await self._js(level % (round(self.gain, 5), "true" if self.muffled else "false", over), frame=True)
         whole = OWN_LEVEL if done == "ok" else max(1, round(OWN_LEVEL * self.gain))
         if done != "ok":
             log.info("the music's level goes through YouTube's own volume (%s)", done)
@@ -344,7 +371,8 @@ class Tube:
             if not await self.ready():
                 return False
             await self._js("anve.volume({level: %d})" % max(1, round(OWN_LEVEL * self.gain)))   # until the finer one is set
-            await self._line.call("Page.bringToFront")   # a video in a hidden page may never begin
+            if not self.framed:
+                await self._line.call("Page.bringToFront")   # a video in a hidden page may never begin
             self._mixes, self._repeats = bool(order.get("similar")), bool(order.pop("repeat", False))
             self._loading = True
             given = {key: order[key] for key in ("one", "others", "similar", "from") if key in order}
