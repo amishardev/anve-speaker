@@ -465,6 +465,9 @@ class BoxVoice:
             # ANVE Box (K7, D259): one of the person's long jobs (a deck, a document, a screen) is being
             # made, or no longer: the light's slow working layer over the listening glow
             await self._emit({"type": "job", "running": ev.get("running") is True, **({"what": ev["what"]} if ev.get("what") else {})})
+        elif t == "hearing":
+            # what has been understood so far of the request that is still being spoken, for the screen
+            await self._emit({"type": "hearing", "text": ev.get("text")})
         elif t == "move":
             # her on the screen: she dances, waves, takes out her laptop (only where somebody can see her)
             await self._emit({"type": "move", "move": ev.get("move")})

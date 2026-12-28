@@ -93,6 +93,8 @@ def told():
     s.flash((255, 120, 0), 0.6)
     s.on_server({"type": "transcript.in", "text": "Kanpur"})
     check("their words", ear.next("heard")["text"] == "Kanpur")
+    s.on_server({"type": "hearing", "text": "Kanpur se"})
+    check("their words while they still speak", ear.next("hearing")["text"] == "Kanpur se")
     s.on_server({"type": "transcript.out", "text": "19 km"})
     said = ear.next("said")
     check("her words, and when they'll be heard", said["text"] == "19 km" and said["in"] == 1.25)
@@ -149,11 +151,12 @@ async def hello():
     v._factory = Old
     check("an older copy of the library still talks", v._call() and asked[-1] == {"cut": True, "pause": True})
     for ev in ({"type": "ready", "language": "hindi", "about": "deck"}, {"type": "move", "move": "wave"}, {"type": "working", "tools": ["x"]},
-               {"type": "job", "running": True, "what": "deck"}):
+               {"type": "job", "running": True, "what": "deck"}, {"type": "hearing", "text": "Kanpur"}):
         await v._on_event(ev)
     kinds = {m["type"]: m for m in got}
     check("language, reason, move, tools and what is made come through", kinds["language"]["language"] == "hindi" and kinds["about"]["what"] == "deck"
-          and kinds["move"]["move"] == "wave" and kinds["tool.call"]["tools"] == ["x"] and kinds["job"]["what"] == "deck")
+          and kinds["move"]["move"] == "wave" and kinds["tool.call"]["tools"] == ["x"] and kinds["job"]["what"] == "deck"
+          and kinds["hearing"]["text"] == "Kanpur")
 
 
 async def browser():

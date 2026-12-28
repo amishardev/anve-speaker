@@ -7,6 +7,7 @@ messages to this machine, that are simply lost when nobody listens. Nothing here
             talk is on, muted, what plays, a meeting, the volume, a long job, her language
     wake    her name was heard, or the screen was tapped
     level   how loud it is: the microphone, or her own voice
+    hearing         the words so far of a request that is still being spoken
     heard, said     words, as they come; "in": how many seconds until hers are heard
     stop, turn      she was stopped; her answer is complete
     tools, about, move      what the cloud says she is doing, why it opened a talk, what she shows
@@ -116,6 +117,8 @@ class Screen:
         kind = m.get("type")
         if kind == "transcript.in" and not m.get("typed"):
             self.tell("heard", text=str(m.get("text") or ""))
+        elif kind == "hearing":
+            self.tell("hearing", text=str(m.get("text") or ""))
         elif kind == "transcript.out":
             self.tell("said", text=str(m.get("text") or ""), **{"in": round(max(0.0, self.dev.playback.remaining()), 2)})
         elif kind == "stop_audio":
