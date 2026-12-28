@@ -11,6 +11,7 @@ messages to this machine, that are simply lost when nobody listens. Nothing here
     heard, said     words, as they come; "in": how many seconds until hers are heard
     stop, turn      she was stopped; her answer is complete
     tools, about, move      what the cloud says she is doing, why it opened a talk, what she shows
+    picture one she made for them: where the screen fetches it, its title, width and height
 
 It answers each state with whether somebody can see her ("here"): then this box tells the cloud that it
 has a screen (boxvoice.py), and she may use it. And with what she was doing there before somebody turned
@@ -134,6 +135,8 @@ class Screen:
             self.tell("about", what=str(m.get("what") or "")[:20])
         elif kind == "move":
             self.tell("move", move=str(m.get("move") or "")[:20])
+        elif kind == "picture" and str(m.get("url") or "").startswith("https://"):
+            self.tell("picture", url=str(m["url"])[:400], title=str(m.get("title") or "")[:90], w=m.get("width"), h=m.get("height"))
         elif kind == "language":
             self.language = str(m.get("language") or "")[:12]
 

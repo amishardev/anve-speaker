@@ -106,6 +106,10 @@ def told():
     check("typed words aren't shown; the tools are told", ear.next()["t"] in ("tools", "state"))
     s.on_server({"type": "move", "move": "dance"})
     check("a move", ear.next("move")["move"] == "dance")
+    s.on_server({"type": "picture", "url": "http://elsewhere.example/x", "title": "Poster", "width": 720, "height": 960})
+    s.on_server({"type": "picture", "url": "https://cloud.example/box/v1/pictures/abc", "title": "Poster", "width": 720, "height": 960})
+    one = ear.next("picture")
+    check("a picture, by a safe link only", one["url"].endswith("/abc") and (one["title"], one["w"], one["h"]) == ("Poster", 720, 960))
     s.on_server({"type": "job", "running": True, "what": "deck"})
     d.job_running, d.meeting = True, object()
     st = ear.next("state")
@@ -147,6 +151,7 @@ async def hello():
     v.screen = lambda: True
     v._call()
     check("the cloud hears of a screen only when somebody can see her", "screen" not in asked[0] and asked[1].get("screen") is True and asked[1]["cut"])
+    check("and that it can show a picture", "pictures" not in asked[0] and asked[1].get("pictures") is True)
     v.doing = lambda: "make_tea"
     v._call()
     check("and of what she was doing there", "doing" not in asked[1] and asked[2].get("doing") == "make_tea" and asked[2]["screen"])
@@ -157,12 +162,13 @@ async def hello():
     v._factory = Old
     check("an older copy of the library still talks", v._call() and asked[-1] == {"cut": True, "pause": True})
     for ev in ({"type": "ready", "language": "hindi", "about": "deck"}, {"type": "move", "move": "wave"}, {"type": "working", "tools": ["x"]},
-               {"type": "job", "running": True, "what": "deck"}, {"type": "hearing", "text": "Kanpur"}):
+               {"type": "job", "running": True, "what": "deck"}, {"type": "hearing", "text": "Kanpur"},
+               {"type": "picture", "url": "https://cloud.example/p", "title": "Poster", "width": 720, "height": 960}):
         await v._on_event(ev)
     kinds = {m["type"]: m for m in got}
     check("language, reason, move, tools and what is made come through", kinds["language"]["language"] == "hindi" and kinds["about"]["what"] == "deck"
           and kinds["move"]["move"] == "wave" and kinds["tool.call"]["tools"] == ["x"] and kinds["job"]["what"] == "deck"
-          and kinds["hearing"]["text"] == "Kanpur")
+          and kinds["hearing"]["text"] == "Kanpur" and kinds["picture"]["url"] == "https://cloud.example/p" and kinds["picture"]["width"] == 720)
 
 
 async def browser():

@@ -227,7 +227,8 @@ class BoxVoice:
         self.cuts = self.pauses = self._asking = False
         self._cut_n = 0
         try:
-            seen = [{"cut": True, "pause": True, "screen": True}] if self.screen() else []
+            there = {"cut": True, "pause": True, "screen": True}
+            seen = [{**there, "pictures": True}, there] if self.screen() else []
             seen = [{**seen[0], "doing": self.doing()}, *seen] if seen and self.doing() else seen
             for more in (*seen, {"cut": True, "pause": True}, {"cut": True}, {}):      # an older copy knows less of it
                 try:
@@ -473,6 +474,9 @@ class BoxVoice:
         elif t == "move":
             # her on the screen: she dances, waves, takes out her laptop (only where somebody can see her)
             await self._emit({"type": "move", "move": ev.get("move")})
+        elif t == "picture":
+            # D336: a picture she made for them, to stand on this box's own screen: a link that is good for a few minutes
+            await self._emit({"type": "picture", **{k: ev.get(k) for k in ("url", "title", "width", "height")}})
         elif t == "cut":
             # D314: nobody wanted anything of her, and she goes on (real: false); or what somebody else said was for
             # her after all (real: true)
