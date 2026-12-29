@@ -754,6 +754,32 @@ async def test_speaker_side():
         d.voiced += 1
         await asyncio.sleep(0.04)
     check("no answer, and they are still speaking: the live AI is to hear them", d.left is None and not p.active and says({"real": True}) != [], str(told))
+    kept[:] = [b"\x06\x00" * 1200]
+    await on_json({"type": "cut", "id": d.given_up["id"], "real": False, "why": "nobody"})
+    check("...and when the cloud's word comes late, that nobody had wanted anything, she still goes on with her sentence",
+          p.active and d.given_up is None and p._queued >= len(answer) - 100 + 2400, str(p._queued))
+    for late, how in ((lambda: on_json({"type": "transcript.in", "text": "ruko"}), "their words came"), (lambda: on_audio(b"\x09\x00" * 2400), "she answers already")):
+        again()
+        await d.on_cut_in({**stop, "why": "speech"})
+        number = d.left["id"]
+        for _ in range(22):
+            d.voiced += 1
+            await asyncio.sleep(0.04)
+        if how != "their words came":
+            d.answers += 1
+        await late()
+        n = p._queued
+        await on_json({"type": "cut", "id": number, "real": False, "why": "nobody"})
+        check(f"...but not when {how} in the meantime", p._queued <= n and not says({"resumed": 0}), f"{n} {p._queued}")
+    again()
+    await d.on_cut_in({**stop, "why": "", "words": noise})
+    await on_json({"type": "transcript.in", "text": "...ka mausam batao"})
+    check("the end of their question comes in writing while she listens whether anybody spoke: her sentence isn't thrown away", d.cut is not None)
+    d.cut["at"] -= 60
+    d._undecided = Device._undecided.__get__(d)
+    d.UNDECIDED_S = Device.UNDECIDED_S
+    await d._undecided()
+    check("nothing was ever decided about a pause: she goes on by herself", d.cut is None and p.active)
     again()
     d.company_until = time.monotonic() + 99
     await d.on_cut_in({**stop, "why": "the same voice (0.35 after 0.5 s)", "like": 0.35})

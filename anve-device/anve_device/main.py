@@ -115,6 +115,7 @@ class Device:
             netlog.listen(self.trail.net)             # what becomes of its lines to the cloud (D283)
         self.her_text = ""                            # what she has said in this answer, for the log
         self.cut: dict | None = None                  # an answer just cut off, until it is certain that somebody spoke
+        self.given_up: dict | None = None             # ...and one this speaker gave up before the cloud's word on it had come
                                                       # ("held": only paused, and nothing of the room goes out yet)
         self.left: dict | None = None                 # the rest of an answer that a person stopped, until their words come
         self.unsure: dict = {}                        # other people's words over her: ANVE Box is asked whether they are for her
@@ -622,6 +623,10 @@ class Device:
                 await self._they_meant_her(theirs)
             elif self.left and self.left["id"] == m.get("id") and m.get("real") is False:
                 self._take_up(self.left, agreed=m.get("why") == "agreed")   # nobody wanted anything of her: the rest of her sentence
+            elif self.given_up and self.given_up["id"] == m.get("id") and m.get("real") is False:
+                late, self.given_up = self.given_up, None      # its word comes late: nobody had wanted anything
+                if self.left is None and not self.playback.active and self.answers == late["answer"] and time.monotonic() - late["at"] < 9:
+                    self._take_up(late)
             elif self.left and self.left["id"] == m.get("id") and m.get("real") is True:
                 self.trail.note("spoke", id=self.left["id"], why="their words", after_s=round(time.monotonic() - self.left["at"], 2))
                 self.left = None                      # the live AI hears them now (D315)
@@ -632,8 +637,9 @@ class Device:
                 log.info("turn done: server latency %s ms", m["latency_ms"])
         elif t == "transcript.in":
             log.debug("%s %s", t, m.get("text"))
-            if not (self.left and self.left.get("asks")):    # ...late words from before this answer say nothing about it
-                self.cut = self.left = None           # somebody did speak: the old answer is done with
+            if not (self.left and self.left.get("asks") or getattr(self.client, "pauses", False) and self.cut and self.cut.get("held")):
+                # (while she is paused the live AI hears nobody: such words are late ones from before this answer)
+                self.cut = self.left = self.given_up = None   # somebody did speak: the old answer is done with
             if self.mistakes and time.monotonic() - self.mistakes[-1] < 1.0:
                 self.mistakes.pop()                   # "achha", and she goes on: that was no mistake
                 self.deaf_until = 0.0
@@ -655,6 +661,8 @@ class Device:
                         self.playback.flush()         # cut a "Sorry" that already started
                         self.reply_until = 0.0
                     asyncio.create_task(self._maybe_skill())
+        elif t == "freed":
+            self.trail.note("freed", after_s=m.get("after_s"))   # her sound had been kept back for too long
         elif t == "others":
             self._in_company("the cloud says that some words weren't for her")
         elif t == "job":
@@ -1540,6 +1548,7 @@ class Device:
 
     # ---------- ...with ANVE Box, which leaves it to this speaker (D280, D314) ----------
 
+    UNDECIDED_S = 8.0                  # ...and in no case longer than this without anything being decided
     LISTENS_S = 1.0                    # she is silent this long at most for a sound that wasn't speech
     WORDS_S, NO_WORDS_S = 2.4, 1.2     # after the last sound of somebody who spoke: their words come within 2.1 s nine times of ten
     WHOLE_S = 1.0                      # ...when the whole answer had arrived before she was stopped
@@ -1633,6 +1642,7 @@ class Device:
     async def _was_said(self, left: dict, why: str):
         """ANVE Box needn't look any further: the live AI is to hear them, and this answer is done with."""
         self.left = None
+        self.given_up = {**left, "answer": self.answers} if why == "no answer came" else None
         self.trail.note("spoke", id=left["id"], why=why, after_s=round(time.monotonic() - left["at"], 2))
         await self.client.send({"type": "cut", "id": left["id"], "real": True})
 
@@ -1677,6 +1687,12 @@ class Device:
                 await self.client.send({"type": "cut", "id": left["id"], "nobody": True})
                 return
             await asyncio.sleep(0.05)
+
+    async def _undecided(self):
+        """Whatever went wrong with a pause: she isn't left silent and deaf (D339)."""
+        if self.cut and self.cut.get("held") and time.monotonic() - self.cut["at"] > self.UNDECIDED_S:
+            log.warning("nothing was decided about a pause for %.0f s: she goes on", self.UNDECIDED_S)
+            await self._go_on(self.cut)
 
     async def _go_on(self, cut: dict):
         """Nobody had spoken: her answer goes on, with what came of it meanwhile. The live AI never heard of it."""
@@ -2016,6 +2032,7 @@ class Device:
                 self.playback.play(tone(EARCONS["end"]))      # audible "that went nowhere"
                 if self.media and self.media.ducked:
                     asyncio.create_task(self.media.unduck())  # give the music its volume back
+            await self._undecided()
             self.look()
 
     async def run(self, *, leds: bool = True, buttons: bool = True):
