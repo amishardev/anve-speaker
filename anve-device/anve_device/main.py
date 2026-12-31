@@ -242,6 +242,7 @@ class Device:
         self.meeting = None
         self.meeting_origin = 0
         self._meeting_task = None
+        self._meeting_told = None                     # the one the room has been told of
         self._meeting_starting = False                # a start is under way (the voice and the cloud may both ask)
 
     # ---------- LEDs ----------
@@ -1838,7 +1839,10 @@ class Device:
         t = ev.get("type")
         if t == "started":
             log.info("the cloud has the meeting (it may last %s s more)", ev.get("limit"))
-            self._play_line("meeting_on")                 # "This meeting is being recorded."
+            rec, told = self.meeting, self._meeting_told
+            self._meeting_told = rec
+            if rec is None or rec is not told:             # its line may break and come back: people were told
+                self._play_line("meeting_on")              # "This meeting is being recorded."
         elif t == "warning":
             log.info("the meeting ends in about %s s (a limit)", ev.get("left"))
             self._play_line("meeting_minute")             # "Recording ends in a minute."

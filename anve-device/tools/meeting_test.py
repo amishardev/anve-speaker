@@ -11,6 +11,7 @@ import sys
 import tempfile
 import wave
 from pathlib import Path
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from anve_device import meetings  # noqa: E402
@@ -170,6 +171,17 @@ async def main():
           clip_of(fake2.commands[-1]) == (8000, 200, 75))
     await rec2.command(200 * FRAME_N, 210 * FRAME_N)
     check("an end sooner than 3 s still gives the 3 s", clip_of(fake2.commands[-1]) == (8000, 200, 75))
+
+    # the room is told once: on 31 Dec 2026 a line that broke for 2 s had it said again in the middle of a meeting
+    from anve_device.main import Device
+    said = []
+    dev = SimpleNamespace(meeting=object(), _meeting_told=None, _play_line=said.append)
+    for _ in range(3):
+        await Device._on_meeting_event(dev, {"type": "started", "limit": 10800})
+    check("a meeting whose line comes back isn't announced again", said == ["meeting_on"])
+    dev.meeting = object()
+    await Device._on_meeting_event(dev, {"type": "started", "limit": 10800})
+    check("the next meeting is announced", said == ["meeting_on"] * 2)
     await rec2.stop()
     await run2
     print("ALL OK" if not bad else f"{len(bad)} WRONG")
