@@ -6,7 +6,8 @@ again after a drop: all of that is the team's own code, vendored unchanged
 (`anvebox_agent.cloud.meeting.MeetingRecording`). This module is the speaker's part:
 
   * `MeetingRecorder`: takes the microphone 40 ms at a time, cuts it into pieces of 55 s
-    by SAMPLE COUNT (no overlap, no gap: `start_ms` is the samples before the piece), turns
+    by SAMPLE COUNT (no overlap, no gap: `start_ms` is the samples before the piece, and
+    the times the microphone gave nothing), turns
     each piece into Ogg Opus (ffmpeg, 24 kbit/s, about 10 MB an hour; WAV if that fails,
     about 115 MB an hour) off the event loop, and hands it to `add_piece()` in order.
     It also keeps the last seconds of sound so that, after the wake word, the 3 s that
@@ -54,6 +55,7 @@ KEEP_DAYS = 7                      # what the cloud hasn't settled by then is no
 SAVE_S = 5.0                       # the piece being recorded is on the card at most this much later
 RESUME_S = 600.0                   # a meeting goes on by itself after a break of up to this long
 UNKNOWN_BREAK_S = 60.0             # taken for a break nobody can measure
+PAUSE_S, HOLE_S, WATCH_S = 0.5, 0.8, 2.0   # no sound for PAUSE_S: after WATCH_S it shows whether HOLE_S or more of it is really missing
 SETTLE_S = (30, 120, 300, 900, 3600)   # the cloud is asked after so long whether a copy may go, then every hour
 CLOCK = Path("/run/systemd/timesync/synchronized")   # there once the clock has been set since the start
 
@@ -225,7 +227,7 @@ class MeetingRecorder:
     def __init__(self, cloud: str, identity, root: Path | str, *, meeting: str | None = None,
                  on_event=None, fmt: str = "ogg", piece_s: float = PIECE_S,
                  recording_factory=MeetingRecording, encoder=encode, left: Left | None = None,
-                 save_s: float = SAVE_S):
+                 save_s: float = SAVE_S, tick=time.monotonic):
         """`left`: a meeting from before the speaker's start that goes on here."""
         root = Path(root)
         root.mkdir(parents=True, exist_ok=True)
@@ -249,8 +251,15 @@ class MeetingRecorder:
         self.full = False                                 # three hours: the speaker ends it
         self.told = left is not None or (self.folder / "told").exists()    # the room knows that it is recorded
         self.stats = {"pieces": 0, "bytes": 0, "format": ""}
+        # The microphone can stop for a while (plugged in anew, the sound server started anew). By the samples alone everything
+        # after that would stand too early: [(sample, ms)], so long nothing came before this sample.
+        self._holes: list[tuple[int, int]] = []
+        self._tick = tick
+        self._last = self._since = None                   # when the last frame came; when the first one began
+        self._usual, self._least, self._watched = 0.0, 1e9, 0.0    # how far the sound is behind the clock, at the least
+        self._pause: tuple[float, int] | None = None      # the longest time without sound that isn't judged yet
         # After a start of its own: where the meeting was, when that was, and how long the break took (None: not known yet).
-        self.left, self._began = left, time.monotonic()
+        self.left, self._began = left, tick()
         self._base_ms, self._break_ms = (left.end_ms if left else 0), 0
         self.unsure = False
         if left:
@@ -280,7 +289,7 @@ class MeetingRecorder:
         recorded since begins as much later as the break was long."""
         if self.left is None:
             return True
-        gone = UNKNOWN_BREAK_S if now is None else max(0.0, now - (time.monotonic() - self._began) - self.left.last_at)
+        gone = UNKNOWN_BREAK_S if now is None else max(0.0, now - (self._tick() - self._began) - self.left.last_at)
         if gone > RESUME_S:
             log.info("the break was %.0f minutes: the meeting ends with what was there before it", gone / 60)
             return False
@@ -306,7 +315,7 @@ class MeetingRecorder:
 
     def ms(self, sample: int) -> int:
         """Where in the meeting a sample of this start lies."""
-        return self._base_ms + self._break_ms + sample * 1000 // RATE
+        return self._base_ms + self._break_ms + sample * 1000 // RATE + sum(ms for at, ms in list(self._holes) if at <= sample)
 
     @property
     def now_ms(self) -> int:
@@ -318,13 +327,44 @@ class MeetingRecorder:
             return
         self._tail.append((self.samples, frame))
         self._piece.extend(frame)
-        self.samples += len(frame) // 2
+        at, self.samples = self.samples, self.samples + len(frame) // 2
+        self._watch(at)
         if len(self._piece) >= self.piece_n:
             self._cut(self.piece_n)
         elif len(self._piece) - self._saved >= self.save_n:
             self._save()
         if self.now_ms >= LONGEST_S * 1000:
             self.full = True
+
+    def _watch(self, at: int):
+        """Is sound missing before this sample? A program that was busy falls behind the clock and catches up at once; a
+        microphone that was away stays behind by as long as it was away."""
+        now = self._tick()
+        if self._last is None:
+            self._last = self._since = now - (self.samples - at) / RATE
+            self._watched = now
+            if self.left is not None and self._since - self._began > PAUSE_S:   # the microphone was up later than the program
+                self._holes.append((0, int((self._since - self._began) * 1000)))
+        step, self._last = now - self._last, now
+        if step > PAUSE_S:
+            self._pause = max(self._pause or (0.0, 0), (step, at))
+            self._watched, self._least = now, 1e9
+        self._least = min(self._least, now - self._since - self.samples / RATE)
+        if now - self._watched < WATCH_S:
+            return
+        missing, pause = self._least - self._usual, self._pause
+        self._usual, self._least, self._watched, self._pause = self._least, 1e9, now, None
+        if pause and missing > HOLE_S:
+            self._hole(pause[1], int(missing * 1000))
+
+    def _hole(self, at: int, ms: int):
+        """So long the microphone gave nothing before this sample: a piece ends there, and the next one begins as much later."""
+        if (at - self._piece_start) < RATE // 10:          # the piece has only just begun: all of it comes after the hole
+            at = self._piece_start
+        self._holes.append((at, ms))
+        log.warning("no sound for %.1f s at %.0f s of the meeting: what follows stands at its right time", ms / 1000, self.ms(at) / 1000)
+        if at > self._piece_start:
+            self._cut((at - self._piece_start) * 2)
 
     def _save(self):
         """What is there of the open piece goes onto the card, beside the audio loop."""
@@ -344,7 +384,7 @@ class MeetingRecorder:
     def _cut(self, n: int):
         pcm, self._piece, self._saved = bytes(self._piece[:n]), self._piece[n:], 0
         seq, start = self._seq, self._piece_start
-        at = time.time() - len(pcm) / 2 / RATE if clock_known() else None
+        at = time.time() - (self.now_ms - self.ms(start)) / 1000 if clock_known() else None
         self._seq += 1
         self._piece_start += len(pcm) // 2
         t = asyncio.create_task(self._ship_piece(seq, start, pcm, at))

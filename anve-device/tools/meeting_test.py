@@ -71,6 +71,28 @@ def slow_wav(pcm: bytes, want: str):
     return "wav", meetings.wav_bytes(pcm)
 
 
+async def heard(story, *, left=None, late=0.0, piece_s=600.0) -> list:
+    """[(start ms, duration ms)] of the pieces after this story: ("sound", seconds), ("busy", seconds): the program is late and then
+    gets all of it at once, ("away", seconds): the microphone gives nothing."""
+    clock = [1000.0]
+    rec = meetings.MeetingRecorder("https://cloud.example", None, left.folder if left else Path(tempfile.mkdtemp()), meeting="m0", piece_s=piece_s,
+                                   recording_factory=FakeRecording, encoder=lambda pcm, want: ("wav", pcm), left=left, tick=lambda: clock[0])
+    clock[0] += late
+    i = 0
+    for what, seconds in story:
+        if what == "away":
+            clock[0] += seconds
+            continue
+        for k in range(round(seconds / 0.04)):
+            clock[0] += seconds if what == "busy" and k == 0 else 0.0 if what == "busy" else 0.04 * (1 + (seconds > 1000) * 0.0003)
+            rec.feed(frame(i))
+            i += 1
+            if i % 2000 == 0:
+                await asyncio.sleep(0)
+    await rec.stop()
+    return [(p[1], p[2]) for p in rec.rec.pieces]
+
+
 async def main():
     bad = []
 
@@ -122,6 +144,23 @@ async def main():
     check("the samples are the ones fed, in order", ids == list(range(n + 80)))
     check("stop() tells the team's class, and run() returns the cloud's end", fake.stopped and ended["reason"] == "stopped")
     check("the meeting id from the voice talk is passed on", fake.meeting == "m1")
+
+    # the microphone was away for a while: what follows stands at its right time (found on the real box, 1 Jan 2027)
+    near = lambda a, b: abs(a - b) <= 60                   # noqa: E731
+    got = await heard([("sound", 10), ("busy", 3), ("sound", 10)])
+    check("a program that was busy for 3 s and then gets everything at once: one piece, no hole", got == [(0, 23000)])
+    got = await heard([("sound", 10), ("away", 7), ("sound", 10)])
+    check(f"the microphone gave nothing for 7 s: a piece ends there, the next begins 7 s later ({got})",
+          len(got) == 2 and got[0] == (0, 10000) and near(got[1][0], 17000) and got[1][1] == 10000)
+    got = await heard([("sound", 10), ("away", 1.5), ("sound", 1), ("away", 1.5), ("sound", 1), ("away", 1.5), ("sound", 10)])
+    check(f"three short breaks in a row: the end is where the clock says ({got})", near(sum(got[-1]), 26500) and sum(d for _, d in got) == 22000)
+    got = await heard([("sound", 20), ("away", 300), ("sound", 20)], piece_s=10)
+    check("five minutes without a microphone, pieces on both sides", [d for _, d in got if d] == [10000] * 4 and near(got[2][0], 320000))
+    got = await heard([("sound", 3600)], piece_s=3601)
+    check("a clock that runs a little faster for an hour is no hole", got == [(0, 3600000)])
+    old = Path(tempfile.mkdtemp())
+    got = await heard([("sound", 10)], left=meetings.Left(old, "open", 0.0, 60000, 3), late=4.0)
+    check(f"after a start the microphone is up 4 s later than the program ({got})", len(got) == 1 and near(got[0][0], 64000))
 
     # Ogg Opus through ffmpeg, if this computer has it (the Pi does)
     import shutil
