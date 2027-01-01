@@ -31,8 +31,16 @@ class FakeRecording:
         self._done = asyncio.Event()
         FakeRecording.made.append(self)
 
-    def add_piece(self, seq, start_ms, duration_ms, sound, format="wav"):
+    online = True
+
+    def put_piece(self, seq, start_ms, duration_ms, sound, format="wav", held=False, at=None):
         self.pieces.append((seq, start_ms, duration_ms, format, sound))
+
+    def wake(self):
+        pass
+
+    def release(self, later_ms):
+        return 0
 
     def mark(self, at_ms):
         self.marks.append(at_ms)
@@ -130,10 +138,11 @@ async def main():
     (root2 / "old").mkdir()
     (root2 / "old" / "piece-00000.wav").write_bytes(b"x")
     (root2 / "empty").mkdir()
-    found = await meetings.leftovers("https://cloud.example", None, root2, recording_factory=FakeRecording)
-    await asyncio.sleep(0.05)
-    check("a folder with sound left is handed back and told to stop; an empty one is removed",
-          found == 1 and FakeRecording.made[-1].stopped and not (root2 / "empty").exists())
+    (root2 / "old" / "stop").write_bytes(b"")
+    found = meetings.look(root2)
+    check("a folder with sound left is found, an empty one is removed", [f.state for f in found] == ["stopped"] and not (root2 / "empty").exists())
+    await meetings.finish("https://cloud.example", None, found[0], recording_factory=FakeRecording)
+    check("... and is handed back and told to stop", FakeRecording.made[-1].stopped)
     ok, free, need = meetings.room_for(root2, "ogg")
     check("room on the card is measured in MB", isinstance(free, int) and need > 40)
 
@@ -175,13 +184,19 @@ async def main():
     # the room is told once: on 31 Dec 2026 a line that broke for 2 s had it said again in the middle of a meeting
     from anve_device.main import Device
     said = []
-    dev = SimpleNamespace(meeting=object(), _meeting_told=None, _play_line=said.append)
+    dev = SimpleNamespace(meeting=rec2, _play_line=said.append)
+    dev._meeting_tell = lambda rec, after=0.0: Device._meeting_tell(dev, rec, after)
     for _ in range(3):
         await Device._on_meeting_event(dev, {"type": "started", "limit": 10800})
     check("a meeting whose line comes back isn't announced again", said == ["meeting_on"])
-    dev.meeting = object()
+    dev.meeting = meetings.MeetingRecorder("https://cloud.example", None, Path(tempfile.mkdtemp()), meeting="m3",
+                                           recording_factory=FakeRecording)
     await Device._on_meeting_event(dev, {"type": "started", "limit": 10800})
     check("the next meeting is announced", said == ["meeting_on"] * 2)
+    dev.meeting = meetings.MeetingRecorder("https://cloud.example", None, Path(tempfile.mkdtemp()), meeting="m4",
+                                           recording_factory=FakeRecording)
+    await Device._meeting_tell(dev, dev.meeting, 0.05)
+    check("without the cloud the room is told all the same, after a moment", said == ["meeting_on"] * 3)
     await rec2.stop()
     await run2
     print("ALL OK" if not bad else f"{len(bad)} WRONG")

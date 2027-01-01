@@ -242,7 +242,6 @@ class Device:
         self.meeting = None
         self.meeting_origin = 0
         self._meeting_task = None
-        self._meeting_told = None                     # the one the room has been told of
         self._meeting_starting = False                # a start is under way (the voice and the cloud may both ask)
 
     # ---------- LEDs ----------
@@ -253,6 +252,8 @@ class Device:
         s = self.srv["s"]
         if self.client.halted:
             look = "halted"
+        elif self.meeting and self.mic_ok:
+            look = "recording"                            # also without the cloud: the recording goes on
         elif not self.link or not (self.mic_ok and self.speaker_ok) or s == "error":
             look = "error"
         elif self.muted or s == "muted":
@@ -284,7 +285,7 @@ class Device:
             asyncio.create_task(self._startup_sound())
         else:
             self.streaming = self.ptt = False
-            self.recording = False                    # the server keeps what it recorded
+            self.recording = bool(self.meeting)       # a meeting goes on here without the cloud, and its light with it
             self.srv = {"s": "idle", "cloud": 0, "rec": 0}
             self.thinking = self.tool_pending = False
             if self.media and self.media.ducked:
@@ -756,6 +757,9 @@ class Device:
         if updated_at_night():
             log.info("ready (no sound: an update at night)")
             return
+        if self.meeting:
+            log.info("ready (no sound: a meeting goes on)")
+            return
         await asyncio.sleep(2.0)                      # let a Bluetooth speaker wake up
         self.playback.play(bytes(int(24000 * 2 * 0.6)) +
                            tone(EARCONS["start"], each=0.11, ring=0.55, gain=0.2))
@@ -879,6 +883,9 @@ class Device:
                 # voice talk, and the wake word is only listened for so that "mark that"
                 # and "stop recording" can be passed on (see _spot_one).
                 self.meeting.feed(heard)
+                if self.meeting.full and not self._meeting_starting:
+                    self._meeting_starting = True             # once
+                    asyncio.create_task(self._meeting_full())
                 if self.ring:
                     self.ring.level(self.agc.meter())
                 for kind, pcm, start in self.segmenter.feed(heard, idx, speech):
@@ -1827,22 +1834,45 @@ class Device:
         rec = meetings.MeetingRecorder(self.cfg["boxlink"]["cloud"], self.client.identity, mc["folder"],
                                        meeting=meeting_id, fmt=mc["format"], piece_s=mc["piece_s"],
                                        on_event=self._on_meeting_event)
+        log.info("meeting recording started %s (%d MB free on the card)", how, free)
+        self._meeting_here(rec)
+        asyncio.create_task(self._meeting_tell(rec, 2.5))  # without the cloud nobody else would say it
+        return ""
+
+    def _meeting_here(self, rec):
+        """From now on the room goes to this meeting."""
         self.meeting, self.meeting_origin = rec, self.index
         self.segmenter.reset()
         self.recording = True
-        log.info("meeting recording started %s (%d MB free on the card)", how, free)
         self._meeting_task = asyncio.create_task(self._meeting_run(rec))
         self.look()
-        return ""
+
+    async def _meeting_tell(self, rec, after: float = 0.0):
+        """"This meeting is being recorded.": once, when the cloud has it or after a moment without it. Never again in the
+        same meeting, whatever its line or the speaker's power did meanwhile."""
+        if after:
+            try:
+                await asyncio.wait_for(rec.started.wait(), after)
+            except asyncio.TimeoutError:
+                pass
+        if self.meeting is rec and not rec.stopped and rec.tell():
+            self._play_line("meeting_on")
+
+    async def _meeting_full(self):
+        """Three hours: the longest one meeting may be, also without a cloud that says so."""
+        try:
+            await self.meeting_stop("after three hours")
+        finally:
+            self._meeting_starting = False
 
     async def _on_meeting_event(self, ev: dict):
         t = ev.get("type")
         if t == "started":
             log.info("the cloud has the meeting (it may last %s s more)", ev.get("limit"))
-            rec, told = self.meeting, self._meeting_told
-            self._meeting_told = rec
-            if rec is None or rec is not told:             # its line may break and come back: people were told
-                self._play_line("meeting_on")              # "This meeting is being recorded."
+            if self.meeting and self.meeting.unsure:
+                await self._meeting_break(self.meeting, ev.get("now"))
+            if self.meeting:
+                await self._meeting_tell(self.meeting)
         elif t == "warning":
             log.info("the meeting ends in about %s s (a limit)", ev.get("left"))
             self._play_line("meeting_minute")             # "Recording ends in a minute."
@@ -1861,8 +1891,6 @@ class Device:
         reason, text = str(ended.get("reason") or ""), str(ended.get("text") or "")
         log.info("meeting over: %s (%d pieces, %d kB sent as %s)", reason, rec.stats["pieces"],
                  rec.stats["bytes"] // 1024, rec.stats["format"] or "nothing")
-        if reason in meetings.NEVER:
-            meetings.clear(rec.folder)
         if self.meeting is rec:
             # ended by the cloud, not by a stop here: a limit, or it would not take it
             rec.stopped = True
@@ -1892,6 +1920,8 @@ class Device:
         self.segmenter.reset()
         log.info("meeting recording stopped %s after %.0f s", how, rec.samples / RATE)
         self._play_line("meeting_off")                    # "Recording stopped."
+        if not rec.rec.online:
+            self._play_line("meeting_later")              # "I'll send it when the internet is back."
         self.look()
         await rec.stop()                                  # the last piece, then "stop"
         return ""
@@ -1905,25 +1935,62 @@ class Device:
         if not rec:
             return
         until = self.index + int(meetings.COMMAND_S * RATE)
-        answer = await rec.command(at_index - self.meeting_origin, until - self.meeting_origin)
+        answer = await rec.command(at_index - self.meeting_origin, until - self.meeting_origin, here=self._meeting_order)
         log.info("after the wake word in a meeting: %s", answer)
         if answer == "mark":
             self.playback.play(tone((1318.5, 1568.0), each=0.07, gain=0.12))
         elif answer == "stop" and self.meeting is rec:
             await self.meeting_stop("by voice")
 
+    async def _meeting_order(self, pcm: bytes) -> str:
+        """Without the cloud: "stop recording" after the wake word is read on the speaker itself. Nothing else is."""
+        stop = await asyncio.get_running_loop().run_in_executor(self.pool, self.spotter.says_stop, pcm[-3 * RATE * 2:], True)
+        return "stop" if stop else "nothing"
+
     async def _meeting_leftovers(self):
-        """At start-up: pieces of a meeting left on the card by a power cut go up now."""
+        """At start-up: a meeting the speaker was recording a moment ago goes on, quietly; what else lies on the card of
+        earlier ones goes up. And for as long as the speaker runs, copies the cloud no longer needs are let go."""
         from . import meetings
         mc = self.cfg["meetings"]
         if not mc["enabled"] or not hasattr(self.client, "identity"):
             return
+        cloud, identity = self.cfg["boxlink"]["cloud"], self.client.identity
         try:
-            n = await meetings.leftovers(self.cfg["boxlink"]["cloud"], self.client.identity, mc["folder"])
-            if n:
-                log.info("%d earlier meeting(s) had sound left on the card", n)
+            there = await asyncio.to_thread(meetings.look, mc["folder"])
+            for left in there:
+                goes_on = meetings.goes_on(left, left is there[-1])
+                if goes_on is not False:
+                    rec = meetings.MeetingRecorder(cloud, identity, mc["folder"], fmt=mc["format"], piece_s=mc["piece_s"],
+                                                   on_event=self._on_meeting_event, left=left)
+                    if goes_on is None:
+                        rec.wait_for_the_time()
+                        asyncio.create_task(self._meeting_clock(rec))
+                    else:
+                        rec.after_a_break(time.time())
+                    self._meeting_here(rec)
+                elif left.state != "over":
+                    asyncio.create_task(meetings.finish(cloud, identity, left, fmt=mc["format"]))
         except Exception:                                    # noqa: BLE001
             log.exception("could not look for earlier meetings")
+        await meetings.settle(cloud, identity, mc["folder"], busy=lambda: bool(self.meeting or self.streaming))
+
+    async def _meeting_clock(self, rec):
+        """After a start without internet: as soon as the clock is right, it is known how long the power was away. (The
+        cloud says what time it is, too, with its "started": whichever comes first.)"""
+        from . import meetings
+        while rec.unsure and not rec.stopped:
+            if meetings.clock_known():
+                return await self._meeting_break(rec, time.time())
+            await asyncio.sleep(1.0)
+
+    async def _meeting_break(self, rec, now):
+        if not rec.unsure or rec.after_a_break(float(now) if isinstance(now, (int, float)) else None):
+            return
+        if self.meeting is rec:                               # it stood still for too long: this may be another room
+            self.meeting, self.recording = None, False
+            self.segmenter.reset()
+            self.look()
+        await rec.end_before_the_break()
 
     # ---------- buttons ----------
 
@@ -2096,12 +2163,12 @@ class Device:
         await stop.wait()
         log.info("stopping")
         if self.meeting:
-            # the speaker is being stopped in the middle of a meeting: put the last piece
-            # on the card and say "no more"; what is not sent yet goes up after the restart
+            # the program is being stopped in the middle of a meeting: all of it goes on the card, and the
+            # meeting goes on when it runs again (within ten minutes; otherwise it ends there, and goes up)
             try:
-                await asyncio.wait_for(self.meeting_stop("because the speaker is stopping"), 12)
+                await asyncio.wait_for(self.meeting.rest(), 12)
             except Exception:                                # noqa: BLE001
-                log.warning("the last piece of the meeting may not have reached the card")
+                log.warning("the last seconds of the meeting may not have reached the card")
         await self.client.close()
         for t in tasks:
             t.cancel()

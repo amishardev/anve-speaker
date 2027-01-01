@@ -136,8 +136,12 @@ in the logs (the websocket library is kept above DEBUG for that reason).
 - **Mute button**: stops all listening and tells the server. Hold 3 s to retry the
   server after it refused the device.
 - **Action button**: hold to talk (push-to-talk); a tap while it is talking interrupts.
-  During a meeting recording the wake word is not a command, so hold the action button
-  to say "stop recording and make the minutes"; a double tap sends `record.stop`.
+- **Meetings** ("record this meeting", or the button held for 3 s): while one is recorded, a tap
+  marks the moment; "Hey ANVE, stop recording" or the button held for 1.5 s ends it, also without
+  internet. The recording is on the card first, at most five seconds behind (`meetings.py`): the
+  internet may be away for as long as it likes, and after a break of up to ten minutes (the power, a
+  restart) the speaker goes on by itself, with its light and without a word. Its copy stays on the
+  card until the cloud says that the minutes are there and that no piece is missing.
 - Timers and alarms ring three times, then the label is spoken. They ring on whichever
   of the owner's ANVE sessions is open first, which can be a browser tab.
 
