@@ -1944,8 +1944,8 @@ class Device:
 
     async def _meeting_order(self, pcm: bytes) -> str:
         """Without the cloud: "stop recording" after the wake word is read on the speaker itself. Nothing else is."""
-        stop = await asyncio.get_running_loop().run_in_executor(self.pool, self.spotter.says_stop, pcm[-3 * RATE * 2:], True)
-        return "stop" if stop else "nothing"
+        said = await asyncio.get_running_loop().run_in_executor(self.pool, self.spotter.ends_recording, pcm)
+        return "stop" if said else "nothing"
 
     async def _meeting_leftovers(self):
         """At start-up: a meeting the speaker was recording a moment ago goes on, quietly; what else lies on the card of

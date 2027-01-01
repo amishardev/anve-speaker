@@ -383,6 +383,31 @@ def stop_in(toks: list) -> str:
     return m.group(0) if m else ""
 
 
+# The one order a meeting's recording takes without the cloud, as this model writes it. What the hint holds it likes to
+# hear, so "recording band mat karo" (don't) stands there as well.
+RECORD_HINT = "Hey ANVE, stop recording. Recording band karo. Recording band mat karo"
+_RECORDING = re.compile(r"\b(re?c+or?d\w*|ric?k?o?r?d\w*|rikar?d\w*|meeting\w*|miting\w*)\b")
+# ("rok do" is written "rock though", "rogue though", "rope dough")
+_NO_MORE = re.compile(r"\b(stop\w*|band|bandh|bun?d|k?h?att?h?[aou]+m|khatm|finish\w*|end|ruk\w*|rok\w*|close|ro[bcgkp]\w* ?(do|though|dough)|robedo)\b")
+_NOT_ENDED = re.compile(r"m[aeiu]t+\b|\bmaka|\bdo ?n'?t\b|\b(not|never|nahi|nehi|until|tak|after|baad|minute\w*|kab\w*|when|start\w*|shuru|why|kyun|did|music|gaana?|song|timer|alarm)\b")
+_ONLY_STOP = {"stop", "ruko", "bas", "band", "karo", "karna", "kar", "do", "please", "now", "ab", "it", "ok", "okay", "khatam"}
+
+
+def ends_recording(heard: list) -> bool:
+    """"Stop recording", "recording band karo" in what was read of a few seconds after "Hey ANVE" in a meeting (a list of words for
+    each stretch); or nothing but "stop". A "don't" anywhere, and it goes on: a recording that goes on too long hurts nobody."""
+    if any(_NOT_ENDED.search(" ".join(toks)) for toks in heard):
+        return False
+    for toks in heard:
+        said = " ".join(toks)
+        if _RECORDING.search(said) and _NO_MORE.search(said):
+            return True
+    first = heard[0] if heard else []
+    at = next((i for i, t in enumerate(first) if t in ("stop", "ruko", "bas", "band", "khatam")), -1)
+    # ("Hey ANVE" in front of it is often misread: "here and we stop")
+    return at >= 0 and len("".join(first[:at])) <= 10 and len(first) - at <= 4 and set(first[at:]) <= _ONLY_STOP
+
+
 def stop_after_name(toks: list) -> str:
     """The same when her name is known by its sound, and may be misread in front of the order: "what can we ruko"."""
     stop, other = stop_in(toks), (_NOT_NOW | _OTHER_THING) & set(toks)
@@ -680,6 +705,17 @@ class Spotter:
         tail = pcm16[-self.max_n * 2:]
         words, _ = self.words(tail, hotwords=STOP_HINT, no_repeat=3)
         return (stop_after_name if named else stop_in)([t for t in (_norm(w) for w, _s, _e in words) if t])
+
+    def ends_recording(self, pcm16: bytes) -> str:
+        """Is this, said after the wake word in a meeting, the order to stop recording? What was read, or "". All of the sound is
+        looked through, 3 s at a time: the order comes in the same breath as her name, or after the tick."""
+        step, heard = self.max_n, []                        # 1.5 s, in bytes: half of what the model reads at once
+        for at in range(0, max(1, len(pcm16) - step), step):
+            part = pcm16[at:at + self.max_n * 2]
+            if np.abs(np.frombuffer(part, np.int16).astype(np.float32)).mean() < 20:
+                continue                                    # nobody speaks there
+            heard.append([t for t in (_norm(w) for w, _s, _e in self.words(part, hotwords=RECORD_HINT, no_repeat=3)[0]) if t])
+        return " | ".join(" ".join(toks) for toks in heard) if ends_recording(heard) else ""
 
     def named_over_music(self, pcm16: bytes) -> dict:
         """The quick look while they are still speaking (0.1 to 0.2 s): her name, by its sound alone."""
