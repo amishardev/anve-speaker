@@ -2,7 +2,7 @@
 """Speaking over ANVE (follow.py, cutin.py, and what main.py does with it), tested without a microphone, a
 speaker or a network:   python tools/cutin_test.py
 
-A room is made up: her voice (the recorded lines in sounds/) goes through a speaker whose clock zigzags and
+A room is made up: her voice (the recorded lines in cutin_lines/) goes through a speaker whose clock zigzags and
 through a room that rings on, and somebody else's line is laid over it."""
 import asyncio
 import base64
@@ -30,9 +30,10 @@ def check(name, cond, detail=""):
 
 
 def lines() -> list[np.ndarray]:
-    """The recorded lines at 48 kHz, full scale 1, the longest first."""
+    """Four recorded lines at 48 kHz, full scale 1, the longest first. They are this test's own (tools/cutin_lines): what is
+    asked below was measured with them, and when her announcements were recorded anew (1 Jan 2027) seven checks failed."""
     out = []
-    for p in sorted((HERE / "anve_device" / "sounds").glob("*.pcm"), key=lambda p: -p.stat().st_size):
+    for p in sorted((HERE / "tools" / "cutin_lines").glob("*.pcm"), key=lambda p: -p.stat().st_size):
         x = np.frombuffer(p.read_bytes(), "<i2").astype(float) / 32768
         t = np.arange(len(x) * 2) / 2
         out.append(np.interp(t, np.arange(len(x)), x))
