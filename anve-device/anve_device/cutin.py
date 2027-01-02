@@ -528,6 +528,36 @@ def _join(mic: str, speaker: str, patience: float = 8.0) -> bool:
     return False
 
 
+def _linked(mic: str) -> bool:
+    """Whether the microphone still reaches the recorder: not after its USB port was switched off and on."""
+    ours = False
+    for line in subprocess.run(["pw-link", "-l"], capture_output=True, text=True, timeout=5).stdout.splitlines():
+        if not line.startswith(" "):
+            ours = line.startswith(f"{NAME}:input_")
+        elif ours and f"<- {mic}:capture_" in line:
+            return True
+    return False
+
+
+def until_heard(read, linked, clock=time.monotonic, every: float = 15.0) -> bool:
+    """The microphone sends nothing but zeros: most of the time somebody has switched it off with its own button. Waits
+    for its first sound, which is next to no work. (Until 2 Jan 2027 the program ended here and was started again, every
+    16 s: 364 times in one afternoon, which took a third of a core and warmed the box.) `read` gives what was recorded,
+    b"" when the recorder has ended; `linked` says whether the microphone still reaches it. False: only a new start helps."""
+    rest, looked = b"", clock()
+    while got := read():
+        rest += got
+        whole = len(rest) // 4 * 4
+        if np.frombuffer(rest[:whole], dtype="<i2")[::2].any():
+            return True
+        rest = rest[whole:]
+        if clock() - looked >= every:
+            looked = clock()
+            if not linked():
+                return False
+    return False
+
+
 class Memory:
     """The room, kept over a restart: it changes little from talk to talk."""
 
@@ -641,6 +671,11 @@ def run(mic: str, speaker: str, net: str, state: str | None, keep: str | None, c
     kept_at, count, sentence = None, {"lower": 0, "stop": 0, "back": 0, "other": 0, "ask": 0}, None
     fd, have, busy, steps, told, silent = record.stdout.fileno(), b"", 0.0, 0, time.monotonic(), -1  # -1: nothing heard yet
     orders = [] if sys.stdin is None or sys.stdin.isatty() else [sys.stdin.fileno()]
+
+    def now_and_then() -> bytes:
+        time.sleep(0.2)                         # the pipe holds a third of a second
+        return os.read(fd, 1 << 16) if select.select([fd], [], [], 5.0)[0] else b""
+
     try:
         if not _join(mic, speaker):
             log.warning("the microphone or the speaker could not be joined to the recorder")
@@ -695,9 +730,17 @@ def run(mic: str, speaker: str, net: str, state: str | None, keep: str | None, c
                     tell_silent(False)
                 silent = 0 if heard else max(0, silent) + 1
                 if silent > 500:
-                    log.warning("the microphone has been sending nothing but zeros for 10 s")
+                    log.warning("the microphone has been sending nothing but zeros for 10 s: waiting for its first sound")
                     tell_silent(True)
-                    return 1
+                    print(json.dumps({"do": "back"}), flush=True)       # never leave her voice down
+                    if not until_heard(now_and_then, lambda: _linked(mic)):
+                        return 1
+                    tell_silent(False)
+                    log.info("the microphone is heard again")
+                    ears = Listener(ears.net, beat, memory.get(), clock)
+                    sure.now = sentence = kept_at = None
+                    have, silent = b"", 0
+                    break
                 was = ears.speaking
                 recorder.feed(piece, ears)
                 said = ears.feed(x[:, 0], x[:, 1])

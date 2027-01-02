@@ -888,6 +888,43 @@ def test_who():
     check("the last look is the whole sentence, after 2.3 s at most", [k for k in range(200) if s.looks is not None and s.feed(k, 1.0) is True][:1] == [115])
 
 
+def test_switched_off():
+    """Her microphone is switched off with its own button, for an hour and more."""
+    print("\nThe microphone is switched off")
+    hers = np.zeros((960, 2), "<i2")
+    hers[:, 1] = 500                            # she plays music meanwhile: that isn't the microphone's sound
+    off, on = hers.tobytes(), (hers + np.array([3, 0], "<i2")).tobytes()
+
+    def waits(pieces, linked=lambda: True):
+        left, now, looks = list(pieces), [0.0], []
+
+        def read():
+            now[0] += 0.2
+            return left.pop(0) if left else b""
+
+        def look():
+            looks.append(now[0])
+            return linked()
+
+        return C.until_heard(read, look, lambda: now[0]), len(left), looks
+
+    came, left, looks = waits([off] * 900 + [on] + [off] * 5)
+    check("it waits three minutes for the first sound, and stops waiting with it", came and left == 5, f"{left} left")
+    check("...and looks every 15 s whether the microphone is still there", 10 <= len(looks) <= 12, str(len(looks)))
+    cut = off[:-1], off[-1:] + off[:-2], off[-2:] + off      # a pipe cuts where it likes
+    check("sound that she plays herself isn't the microphone's, wherever the pieces are cut", waits(cut * 20)[0] is False)
+    check("her first sound is found behind such a cut, too", waits((*cut, off[:-3], off[-3:] + on))[0])
+    came, left, _ = waits([off] * 900, linked=lambda: False)
+    check("the microphone was taken away: begin anew", not came and left > 800, f"{left} left")
+    check("the recorder has ended: begin anew", waits([off] * 3)[0] is False)
+    listed = f"{C.NAME}:input_FL\n  |<- mic.one:capture_MONO\n{C.NAME}:input_FR\n  |<- speaker:monitor_FL\nother:input_FL\n  |<- mic.two:capture_MONO\n"
+    run, C.subprocess.run = C.subprocess.run, lambda *a, **k: types.SimpleNamespace(stdout=listed)
+    try:
+        check("which microphone reaches it", C._linked("mic.one") and not C._linked("mic.two") and not C._linked("speaker"))
+    finally:
+        C.subprocess.run = run
+
+
 def main():
     all_lines = lines()
     voice = np.concatenate([np.concatenate([q, np.zeros(14000)]) for q in all_lines[1:]] * 6)[:24 * 48000]
@@ -895,6 +932,7 @@ def main():
     other = all_lines[0]
     h = room()
     test_first()
+    test_switched_off()
     test_judge()
     test_peaks(voice, h, np.interp(np.arange(0, len(other), 0.82), np.arange(len(other)), other))
     test_follow(voice, h)
